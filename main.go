@@ -23,16 +23,26 @@ import (
 //go:embed clock.js clock.css
 var assets embed.FS
 
-type Device struct{ Name, IP, Region string }
+type Device struct {
+	Name, IP, Region string
+	Domain           uint8
+	MonitorPTP       *bool
+}
 type Row struct {
 	Device
 	Observation
 	At    int64
 	State string
+	PTP   ptpStatus
+	Hours [24]string
+	Now   int64
 }
 type monitor struct {
-	mu   sync.RWMutex
-	rows []Row
+	mu                 sync.RWMutex
+	rows               []Row
+	trackers           []tracker
+	heartbeat, started int64
+	past               map[string]*record
 }
 
 func (m *monitor) poll(i int, ip netip.Addr, positions bool) {
@@ -87,6 +97,9 @@ func (m *monitor) configure(f io.Reader, checkOnly bool) error {
 	if checkOnly {
 		return nil
 	}
+	m.started = time.Now().UnixMilli()
+	m.trackers = make([]tracker, len(m.rows))
+	m.loadHistory()
 	for i, d := range cfg.Devices {
 		go m.poll(i, netip.MustParseAddr(d.IP), cfg.ShowPosition)
 	}
@@ -135,9 +148,7 @@ func plugin(m *monitor, upstream *url.URL, transport http.RoundTripper) http.Han
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		m.mu.RLock()
-		rows := append([]Row(nil), m.rows...)
-		m.mu.RUnlock()
+		rows := m.snapshot(time.Now().UnixMilli(), false)
 		json.NewEncoder(w).Encode(rows)
 	})
 	mux.Handle("GET /_clock/", http.StripPrefix("/_clock", http.FileServerFS(assets)))
@@ -154,6 +165,9 @@ func plugin(m *monitor, upstream *url.URL, transport http.RoundTripper) http.Han
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "ptp" {
+		log.Fatal(listenPTP())
+	}
 	var pair struct{ Cert, Key string }
 	raw, err := os.ReadFile("/dashboard.json")
 	if err != nil || json.Unmarshal(raw, &pair) != nil {
@@ -189,9 +203,19 @@ func main() {
 		log.Fatal(err)
 	}
 	if checkOnly {
+		tmp, e := os.CreateTemp("/state", "check-")
+		if e != nil {
+			log.Fatal("plugins/clock/state must be writable by 10001:10001: ", e)
+		}
+		tmp.Close()
+		os.Remove(tmp.Name())
 		log.Printf("Hub certificate and configuration OK, %d devices", len(m.rows))
 		return
 	}
+	if err := m.receivePTP(); err != nil {
+		log.Printf("PTP unavailable: %v", err)
+	}
+	go m.collect()
 	srv := &http.Server{Addr: ":8443", Handler: plugin(&m, u, tr), ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}}
 	log.Printf("PulseHub Clock ready, %d devices", len(m.rows))
 	log.Fatal(srv.ListenAndServeTLS("", ""))

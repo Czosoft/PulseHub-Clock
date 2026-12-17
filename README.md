@@ -1,8 +1,14 @@
 # PulseHub Clock
 
-给 [PulseHub](https://github.com/Czosoft/PulseHub) 的「运行概览」增加授时设备面板。插件通过内网主动查询 FPGA，板卡沿用已有的 ST 位置接口和 NTP 服务，无需安装客户端或向 Hub 推送 JSON。
+给 [PulseHub](https://github.com/Czosoft/PulseHub) 的「运行概览」增加授时设备面板。插件通过内网主动查询 FPGA，并监听 PTPv2 组播。板卡沿用已有的 ST 位置接口和 NTP 服务，无需安装客户端或向 Hub 推送 JSON。
 
 [下载插件 ZIP](https://github.com/Czosoft/PulseHub-Clock/releases/latest/download/PulseHub-Clock.zip) · [下载 SHA256SUMS](https://github.com/Czosoft/PulseHub-Clock/releases/latest/download/SHA256SUMS) · [版本记录](https://github.com/Czosoft/PulseHub-Clock/releases)
+
+## 界面预览
+
+以下为演示数据。[手机预览](https://github.com/Czosoft/PulseHub-Clock/blob/v0.2.0/docs/mobile.png)
+
+![授时设备实时报文](https://raw.githubusercontent.com/Czosoft/PulseHub-Clock/v0.2.0/docs/desktop.png)
 
 ## 安装前
 
@@ -27,6 +33,9 @@ ls -d compose.override.* docker-compose.override.* plugins/clock 2>/dev/null
 sha256sum -c SHA256SUMS &&
 sudo unzip -n PulseHub-Clock.zip &&
 sudo chmod 644 plugins/clock/clock.json &&
+sudo mkdir -p plugins/clock/state &&
+sudo chown 10001:10001 plugins/clock/state &&
+sudo chmod 750 plugins/clock/state &&
 sudo nano plugins/clock/clock.json
 ```
 
@@ -36,12 +45,12 @@ sudo nano plugins/clock/clock.json
 {
   "ShowPosition": false,
   "Devices": [
-    { "Name": "NTP-01", "IP": "10.0.0.7", "Region": "机房 A" }
+    { "Name": "NTP-01", "IP": "10.0.0.7", "Region": "机房 A", "Domain": 0, "MonitorPTP": true }
   ]
 }
 ```
 
-查看服务列表，应包含 `hub` 和 `clock`。以下命令用包内程序构建镜像并检查配置与证书。检查失败时先修正问题，原容器仍在运行。检查不测试设备连通性。
+查看服务列表，应包含 `hub`、`clock` 和 `clock-ptp`。以下命令用包内程序构建镜像并检查配置与证书。检查失败时先修正问题，原容器仍在运行。检查不测试设备连通性。
 
 ```bash
 sudo docker compose config --services &&
@@ -54,8 +63,17 @@ sudo docker compose ps
 首次启用会短暂重建 Hub 容器以调整端口映射，单独执行 restart 无法新增服务。打开原管理地址，使用原登录方式，强制刷新后在「运行概览 → 授时设备」查看最近查询时间。点击设备可展开详情。若显示未响应，检查容器到设备 UDP 9999、123 的连通性。
 
 ```bash
-sudo docker compose logs --tail 40 clock
+sudo docker compose logs --tail 40 clock clock-ptp
 ```
+
+## PTP 与近 24 小时
+
+`clock-ptp` 是单独的 Linux 容器，使用宿主机网络，仅保留绑定低端口的 NET_BIND_SERVICE 能力。它以 UID 0、GID 10001 运行，只读挂载插件配置和状态目录，不挂载 Hub 私钥。监听器根据 `.env` 里的 HUB_IP 选择网卡，加入 224.0.1.129，接收 UDP 319、320。无需向公网映射这两个端口。需使用具有该 IP 的 Linux 主机，允许组播到达网卡，且端口没有被独占。无法监听时检查 `sudo docker compose logs --tail 40 clock-ptp`。
+
+- 已有配置默认域号为 0，按设备的内网 IPv4 和域号匹配。省略 `MonitorPTP` 时自动识别，首次收到有效 PTP 报文后才将其纳入告警。设为 `true` 可从首次启动就要求 PTP，设为 `false` 仅监测 NTP 和位置。仅支持 PTPv2 的 UDP/IPv4 组播。
+- 点开设备查看最新 Sync、Follow_Up 和 Announce 的序号、长度及接收时间。双步配对按来源、域和序号匹配，允许 2 秒乱序。最近 60 秒已配对数除以已到期或已配对的 Sync 数即配对率。没有收到的 Sync 不计入分母，不能据此推断端到端精度或丢包率。单步模式无需 Follow_Up。
+- 启动后预留 8 秒接收报文。Sync 和 Announce 若连续至少 6 秒且超过 3 个通告周期未收到，显示中断。监听器心跳中断单独提示。NTP 和 PTP 配置页提供客户端示例，页面本身不会修改设备或操作系统。
+- 近 24 小时从左到右由旧到新，每格显示该小时内最严重的综合状态。绿色正常，橙色告警，红色未响应，灰色没有采样。鼠标悬停可查看时间段。每分钟保留最严重的采样，按 IP 和域号保存到 `plugins/clock/state/history.json`，不会保存原始报文或坐标。首次安装不会补造历史。不要将运行中的 state 目录复制到其他 Hub。
 
 ## 修改设备
 
@@ -64,7 +82,7 @@ sudo docker compose logs --tail 40 clock
 ```bash
 sudo nano plugins/clock/clock.json
 sudo docker compose run --rm --no-deps -T clock check &&
-sudo docker compose up -d --no-deps --force-recreate clock
+sudo docker compose up -d --no-deps --force-recreate clock clock-ptp
 ```
 
 ## 升级
@@ -73,8 +91,11 @@ sudo docker compose up -d --no-deps --force-recreate clock
 
 ```bash
 sha256sum -c SHA256SUMS &&
-sudo tar -czf "clock-backup-$(date +%Y%m%d-%H%M%S).tar.gz" compose.override.yaml plugins/clock &&
+sudo tar --exclude='plugins/clock/state/ptp.sock' -czf "clock-backup-$(date +%Y%m%d-%H%M%S).tar.gz" compose.override.yaml plugins/clock &&
 sudo unzip -o PulseHub-Clock.zip -x plugins/clock/clock.json &&
+sudo mkdir -p plugins/clock/state &&
+sudo chown 10001:10001 plugins/clock/state &&
+sudo chmod 750 plugins/clock/state &&
 sudo docker compose build clock &&
 sudo docker compose run --rm --no-deps -T clock check &&
 sudo docker compose up -d --no-build &&
@@ -86,7 +107,7 @@ sudo docker compose ps
 插件接管了管理端口，只停止 clock 会导致管理页无法打开。以下命令移除插件容器、停用覆盖配置并恢复 Hub 的管理端口，保留插件文件和 Hub 数据。
 
 ```bash
-sudo docker compose rm -sf clock &&
+sudo docker compose rm -sf clock-ptp clock &&
 sudo mv compose.override.yaml plugins/clock/compose.disabled.yaml &&
 sudo docker compose up -d --no-build &&
 sudo docker compose ps
@@ -103,9 +124,9 @@ sudo docker compose up -d --no-build
 ## 网络与权限
 
 - 插件作为独立容器处理原管理端口的 HTTPS 请求，在内存中给首页加上面板，并经 HTTPS 转发到 hub。插件校验 Hub 证书，状态查询每次由 Hub 校验管理令牌。管理请求和凭据会经过插件。仅安装受信任的插件包。
-- 插件以 UID 10001 运行，只读挂载 `data/dashboard.json`（含管理证书和私钥）及插件配置。不要公开这些运行文件。插件不保存登录令牌。管理端口默认 18443，插件故障时可按上节恢复。
+- 管理代理 clock 以 UID 10001 运行，只读挂载 `data/dashboard.json`（含管理证书和私钥）及插件配置。不要公开这些运行文件。插件不保存登录令牌。管理端口默认 18443，插件故障时可按上节恢复。
 - 上报端口默认 19443，Windows 和 Linux 采集端继续通过 mTLS 直连原 Hub。无需更新客户端。两个项目独立发布。
-- 插件向设备发送普通内网 UDP 查询，未加密也不验证设备身份。仅在可信网络使用。每轮查询结束后等待 64 秒。页面每 15 秒读取最近结果，刷新页面不会增加板卡查询次数。
+- 插件向设备发送普通内网 UDP 查询，未加密也不验证设备身份。仅在可信网络使用。每轮查询结束后等待 64 秒。列表每 15 秒读取最近结果，展开实时报文时每秒刷新一次，刷新页面不会增加板卡查询次数。
 
 ## 报文和监测范围
 
@@ -118,7 +139,7 @@ UDP 9999 发送 `7B 53 54 00 7D`。仅解析下表所示的 30 字节 ST 响应�
 | 12–19、20 | 纬度，度分格式的小端 float64，方向 1 北、0 南 |
 | 21–28 | 海拔米数，小端 float64 |
 
-UDP 123 用于读取 NTP Stratum 和 LI。Stratum 16 或 LI 3 表示未同步。收到 Stratum 0 时停止轮询该设备，检查访问策略后重新创建 clock。有效的位置回包不能证明卫星已锁定。当前不测量 PPS、PTP、卫星锁定或授时精度。结果仅留在内存中，不进入 Hub 的历史、设备统计或联邦同步。
+UDP 123 用于读取 NTP Stratum 和 LI。Stratum 16 或 LI 3 表示未同步。收到 Stratum 0 时停止轮询该设备，检查访问策略后重新创建 clock。有效的位置回包不能证明卫星已锁定。当前不测量 PPS、卫星锁定或授时精度。结果不进入 Hub 的设备统计或联邦同步。
 
 ## 从源码构建
 
