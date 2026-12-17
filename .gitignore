@@ -1,0 +1,16 @@
+/build/
+/dist/
+/plugins/
+/data/
+.env
+.env.*
+clock.json
+dashboard.json
+clock-linux-*
+*.key
+*.pem
+*.crt
+*.zip
+*.exe
+*.pfx
+__pycache__/

@@ -1,0 +1,132 @@
+# PulseHub Clock
+
+给 [PulseHub](https://github.com/Czosoft/PulseHub) 的「运行概览」增加授时设备面板。插件通过内网主动查询 FPGA，板卡沿用已有的 ST 位置接口和 NTP 服务，无需安装客户端或向 Hub 推送 JSON。
+
+[下载插件 ZIP](https://github.com/Czosoft/PulseHub-Clock/releases/latest/download/PulseHub-Clock.zip) · [下载 SHA256SUMS](https://github.com/Czosoft/PulseHub-Clock/releases/latest/download/SHA256SUMS) · [版本记录](https://github.com/Czosoft/PulseHub-Clock/releases)
+
+## 安装前
+
+已在 PulseHub **v1.3.3** 的 Linux amd64 Docker 部署上验证。包内也提供 Linux arm64 程序。需要 Docker Compose 2.24.4 或更高版本以支持 `!override`。其他 Hub 版本需核对页面结构、证书格式、内部端口和登录接口。
+
+在运行中的 **Hub-Docker 目录**执行以下命令。该目录应包含原版 `compose.yaml`、`.env` 和 `data/`。确认 hub 正在运行，证书文件已生成，并检查是否已存在其他覆盖配置。
+
+```bash
+sudo docker compose version
+sudo docker compose ps
+sudo ls -l data/dashboard.json
+ls -d compose.override.* docker-compose.override.* plugins/clock 2>/dev/null
+```
+
+最后一条没有输出时可首次安装。已有本插件请看「升级」。已有其他覆盖配置时请手动合并服务及端口，下面的安装和停用命令假设本插件独占 `compose.override.yaml`。使用自定义 `-f` 或 `COMPOSE_FILE` 时需显式包含这份覆盖配置。
+
+## 首次安装
+
+将同一版本的 **PulseHub-Clock.zip** 和 **SHA256SUMS** 放进 Hub-Docker 目录。GitHub 的 Source code 包需要自行编译。校验成功后解压，编辑设备配置。
+
+```bash
+sha256sum -c SHA256SUMS &&
+sudo unzip -n PulseHub-Clock.zip &&
+sudo chmod 644 plugins/clock/clock.json &&
+sudo nano plugins/clock/clock.json
+```
+
+将占位文字替换为实际设备的内网 IPv4。以下地址仅作示例。支持 1 至 32 台设备，IP 不能重复，名称不能为空。配置文件无需填写 Hub 密钥。
+
+```json
+{
+  "ShowPosition": false,
+  "Devices": [
+    { "Name": "NTP-01", "IP": "10.0.0.7", "Region": "机房 A" }
+  ]
+}
+```
+
+查看服务列表，应包含 `hub` 和 `clock`。以下命令用包内程序构建镜像并检查配置与证书。检查失败时先修正问题，原容器仍在运行。检查不测试设备连通性。
+
+```bash
+sudo docker compose config --services &&
+sudo docker compose build clock &&
+sudo docker compose run --rm --no-deps -T clock check &&
+sudo docker compose up -d --no-build &&
+sudo docker compose ps
+```
+
+首次启用会短暂重建 Hub 容器以调整端口映射，单独执行 restart 无法新增服务。打开原管理地址，使用原登录方式，强制刷新后在「运行概览 → 授时设备」查看最近查询时间。点击设备可展开详情。若显示未响应，检查容器到设备 UDP 9999、123 的连通性。
+
+```bash
+sudo docker compose logs --tail 40 clock
+```
+
+## 修改设备
+
+`ShowPosition` 默认为 `false`，仍查询位置接口并验证回包，状态 API 不返回具体坐标。改为 `true` 后，登录用户可查看经纬度和海拔。编辑配置或更换管理证书后重新创建插件容器，确保加载当前文件。
+
+```bash
+sudo nano plugins/clock/clock.json
+sudo docker compose run --rm --no-deps -T clock check &&
+sudo docker compose up -d --no-deps --force-recreate clock
+```
+
+## 升级
+
+将新版 ZIP 和校验文件放到 Hub-Docker 目录。以下命令备份插件和覆盖配置，并跳过现有的 `clock.json`。先确认新版本的兼容说明。
+
+```bash
+sha256sum -c SHA256SUMS &&
+sudo tar -czf "clock-backup-$(date +%Y%m%d-%H%M%S).tar.gz" compose.override.yaml plugins/clock &&
+sudo unzip -o PulseHub-Clock.zip -x plugins/clock/clock.json &&
+sudo docker compose build clock &&
+sudo docker compose run --rm --no-deps -T clock check &&
+sudo docker compose up -d --no-build &&
+sudo docker compose ps
+```
+
+## 停用并恢复原入口
+
+插件接管了管理端口，只停止 clock 会导致管理页无法打开。以下命令移除插件容器、停用覆盖配置并恢复 Hub 的管理端口，保留插件文件和 Hub 数据。
+
+```bash
+sudo docker compose rm -sf clock &&
+sudo mv compose.override.yaml plugins/clock/compose.disabled.yaml &&
+sudo docker compose up -d --no-build &&
+sudo docker compose ps
+```
+
+若首次安装时 Compose 版本过低，无法解析配置且尚未启动插件，直接移走新增的 `compose.override.yaml` 即可。恢复原入口后可把 `plugins/clock` 移出部署目录完成卸载，或按下列命令重新启用。
+
+```bash
+sudo mv plugins/clock/compose.disabled.yaml compose.override.yaml &&
+sudo docker compose run --rm --no-deps -T clock check &&
+sudo docker compose up -d --no-build
+```
+
+## 网络与权限
+
+- 插件作为独立容器处理原管理端口的 HTTPS 请求，在内存中给首页加上面板，并经 HTTPS 转发到 hub。插件校验 Hub 证书，状态查询每次由 Hub 校验管理令牌。管理请求和凭据会经过插件。仅安装受信任的插件包。
+- 插件以 UID 10001 运行，只读挂载 `data/dashboard.json`（含管理证书和私钥）及插件配置。不要公开这些运行文件。插件不保存登录令牌。管理端口默认 18443，插件故障时可按上节恢复。
+- 上报端口默认 19443，Windows 和 Linux 采集端继续通过 mTLS 直连原 Hub。无需更新客户端。两个项目独立发布。
+- 插件向设备发送普通内网 UDP 查询，未加密也不验证设备身份。仅在可信网络使用。每轮查询结束后等待 64 秒。页面每 15 秒读取最近结果，刷新页面不会增加板卡查询次数。
+
+## 报文和监测范围
+
+UDP 9999 发送 `7B 53 54 00 7D`。仅解析下表所示的 30 字节 ST 响应，偏移从 0 开始。该格式是设备专用协议，普通 NTP 服务器可能只响应 UDP 123。
+
+| 偏移 | 含义 |
+| --- | --- |
+| 0–2、29 | 帧头 `7B 53 54` 和帧尾 `7D` |
+| 3–10、11 | 经度，度分格式的小端 float64，方向 1 东、0 西 |
+| 12–19、20 | 纬度，度分格式的小端 float64，方向 1 北、0 南 |
+| 21–28 | 海拔米数，小端 float64 |
+
+UDP 123 用于读取 NTP Stratum 和 LI。Stratum 16 或 LI 3 表示未同步。收到 Stratum 0 时停止轮询该设备，检查访问策略后重新创建 clock。有效的位置回包不能证明卫星已锁定。当前不测量 PPS、PTP、卫星锁定或授时精度。结果仅留在内存中，不进入 Hub 的历史、设备统计或联邦同步。
+
+## 从源码构建
+
+使用 Go 1.23 或更高版本及 Python 3.9+，在仓库根目录运行。输出位于 `dist/`。构建脚本只打包指定文件，使用 `clock.example.json` 生成部署模板。
+
+```bash
+go test ./...
+python3 package.py
+```
+
+MIT License © 2026 Czosoft.

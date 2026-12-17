@@ -1,0 +1,35 @@
+services:
+  hub:
+    ports: !override
+      - "${HUB_IP}:${HUB_REPORT_PORT}:9443"
+  clock:
+    build:
+      context: ./plugins/clock
+      args:
+        HUB_ARCH: "${HUB_ARCH}"
+    image: "${COMPOSE_PROJECT_NAME}-clock"
+    pull_policy: never
+    depends_on:
+      - hub
+    ports:
+      - "${HUB_IP}:${HUB_ADMIN_PORT}:8443"
+    environment:
+      HUB_IP: "${HUB_IP}"
+    user: "10001:10001"
+    volumes:
+      - type: bind
+        source: ./data/dashboard.json
+        target: /dashboard.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./plugins/clock/clock.json
+        target: /clock.json
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    restart: unless-stopped

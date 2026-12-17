@@ -1,0 +1,33 @@
+name: Publish PulseHub Clock
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Test and build both Linux architectures
+        run: |
+          go test ./...
+          python3 package.py
+      - name: Publish and verify downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "PulseHub Clock $GITHUB_REF_NAME" --notes-file .github/release-notes.md \
+            dist/PulseHub-Clock.zip dist/SHA256SUMS
+          gh release download "$GITHUB_REF_NAME" --dir downloaded
+          diff -qr dist downloaded
+          cd downloaded
+          sha256sum -c SHA256SUMS
