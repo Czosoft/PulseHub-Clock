@@ -24,9 +24,9 @@ import (
 var assets embed.FS
 
 type Device struct {
-	Name, IP, Region string
-	Domain           uint8
-	MonitorPTP       *bool
+	Name, IP, Region, Service string
+	Domain                    uint8
+	MonitorPTP                *bool
 }
 type Row struct {
 	Device
@@ -43,6 +43,7 @@ type monitor struct {
 	trackers           []tracker
 	heartbeat, started int64
 	past               map[string]*record
+	profiles           profileStore
 }
 
 func (m *monitor) poll(i int, ip netip.Addr, positions bool) {
@@ -88,7 +89,7 @@ func (m *monitor) configure(f io.Reader, checkOnly bool) error {
 	seen := map[netip.Addr]bool{}
 	for _, d := range cfg.Devices {
 		ip, e := netip.ParseAddr(d.IP)
-		if e != nil || !ip.Is4() || !ip.IsPrivate() || seen[ip] || strings.TrimSpace(d.Name) == "" || len(d.Name) > 120 || len(d.Region) > 120 {
+		if e != nil || !ip.Is4() || !ip.IsPrivate() || seen[ip] || strings.TrimSpace(d.Name) == "" || len(d.Name) > 120 || len(d.Region) > 120 || len(d.Service) > 120 {
 			return fmt.Errorf("check private IPv4, duplicate IP or display name in clock.json")
 		}
 		seen[ip] = true
@@ -100,6 +101,9 @@ func (m *monitor) configure(f io.Reader, checkOnly bool) error {
 	m.started = time.Now().UnixMilli()
 	m.trackers = make([]tracker, len(m.rows))
 	m.loadHistory()
+	if err := m.loadProfiles("/state/profiles.json"); err != nil {
+		log.Printf("device profiles unavailable: %v", err)
+	}
 	for i, d := range cfg.Devices {
 		go m.poll(i, netip.MustParseAddr(d.IP), cfg.ShowPosition)
 	}
@@ -130,27 +134,34 @@ func plugin(m *monitor, upstream *url.URL, transport http.RoundTripper) http.Han
 		return nil
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /_clock/status", func(w http.ResponseWriter, r *http.Request) {
-		// Authorize every read with the existing Hub. Never persist its bearer token.
-		ctx := r.Context()
-		check, _ := http.NewRequestWithContext(ctx, "GET", upstream.String()+"/api/nodes", nil)
-		check.Header.Set("Authorization", r.Header.Get("Authorization"))
-		result, e := transport.RoundTrip(check)
-		if e != nil {
-			http.Error(w, "Hub unavailable", 502)
-			return
+	authorized := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			// Authorize every read and edit with the existing Hub. Never persist its bearer token.
+			ctx := r.Context()
+			check, _ := http.NewRequestWithContext(ctx, "GET", upstream.String()+"/api/nodes", nil)
+			check.Header.Set("Authorization", r.Header.Get("Authorization"))
+			result, e := transport.RoundTrip(check)
+			if e != nil {
+				http.Error(w, "Hub unavailable", 502)
+				return
+			}
+			defer result.Body.Close()
+			io.Copy(io.Discard, result.Body)
+			w.Header().Set("Cache-Control", "no-store")
+			if result.StatusCode != 200 {
+				w.WriteHeader(401)
+				return
+			}
+			next(w, r)
 		}
-		defer result.Body.Close()
-		io.Copy(io.Discard, result.Body)
-		w.Header().Set("Cache-Control", "no-store")
-		if result.StatusCode != 200 {
-			w.WriteHeader(401)
-			return
-		}
+	}
+	mux.HandleFunc("PUT /_clock/devices/{ip}/{domain}", authorized(m.editProfile))
+	mux.HandleFunc("DELETE /_clock/devices/{ip}/{domain}", authorized(m.editProfile))
+	mux.HandleFunc("GET /_clock/status", authorized(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		rows := m.snapshot(time.Now().UnixMilli(), false)
 		json.NewEncoder(w).Encode(rows)
-	})
+	}))
 	mux.Handle("GET /_clock/", http.StripPrefix("/_clock", http.FileServerFS(assets)))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
@@ -203,6 +214,9 @@ func main() {
 		log.Fatal(err)
 	}
 	if checkOnly {
+		if err := m.loadProfiles("/state/profiles.json"); err != nil {
+			log.Fatal(err)
+		}
 		tmp, e := os.CreateTemp("/state", "check-")
 		if e != nil {
 			log.Fatal("plugins/clock/state must be writable by 10001:10001: ", e)

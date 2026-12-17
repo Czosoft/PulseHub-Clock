@@ -16,7 +16,7 @@
   heading.append(count)
   error.hidden=true
   const head=el('div','','phc-grid phc-head')
-  for(const name of ['设备 / 区域','状态','NTP','PTP','位置接口','近 24 小时','最近查询']) head.append(el('span',name))
+  for(const name of ['设备 / 服务','状态','NTP','PTP','位置接口','近 24 小时','最近查询']) head.append(el('span',name))
   panel.append(heading,error,head)
   const devices=new Map()
   const fmt=ms=>new Date(ms).toLocaleTimeString('zh-CN',{hour12:false})
@@ -64,18 +64,82 @@
     if(p.State==='未检测到'||p.State==='未收到报文')note.textContent='请检查设备地址、PTP 域号和交换机组播转发。'
     body.replaceChildren(fields,packets,detail,note)
   }
+  let generation=0
+  function edit(device,body,apply){
+    const form=el('form','','phc-edit'), fields=el('div','','phc-inputs')
+    const message=el('span','','phc-message')
+    message.setAttribute('role','status')
+    const save=el('button','保存修改','primary'),restore=el('button','恢复配置文件值')
+    restore.type='button'
+    const inputs={}
+    for(const [name,caption,example] of [['Name','设备名称','TIME-01'],['Service','所属服务','网络授时'],['Region','区域','华东']]){
+      const label=el('label',caption)
+      const field=el('input')
+      field.name=name
+      field.placeholder=example
+      field.value=device[name]||''
+      field.required=name==='Name'
+      field.maxLength=120
+      inputs[name]=field
+      label.append(field)
+      fields.append(label)
+    }
+    const actions=el('div','','phc-actions')
+    actions.append(restore,message,save)
+    form.append(fields,actions)
+    body.append(form)
+    form.oninput=()=>{message.textContent=''}
+    async function submit(resetProfile){
+      const values={}
+      for(const [k,input] of Object.entries(inputs)){
+        values[k]=input.value.trim()
+        if(!resetProfile&&((k==='Name'&&!values[k])||new TextEncoder().encode(values[k]).length>120)){
+          message.textContent=values[k]?'每项最多 120 字节，约 40 个汉字':'请填写设备名称'
+          input.focus()
+          return
+        }
+      }
+      const token=sessionStorage.getItem('pulse')
+      if(!token){reset();return}
+      const controls=[...form.elements]
+      controls.forEach(c=>c.disabled=true)
+      message.textContent='正在保存…'
+      try{
+        const resp=await fetch('/_clock/devices/'+device.IP+'/'+device.Domain,{
+          method:resetProfile?'DELETE':'PUT',
+          headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+          body:resetProfile?undefined:JSON.stringify(values),signal:AbortSignal.timeout(10000)
+        })
+        if(resp.status===401||sessionStorage.getItem('pulse')!==token){reset();return}
+        if(!resp.ok){
+          message.textContent=resp.status===400?'请检查输入内容':resp.status===404?'设备已变更，请刷新页面':'保存失败，请检查插件状态目录权限'
+          return
+        }
+        const profile=await resp.json()
+        generation++
+        apply(profile)
+        for(const [k,input] of Object.entries(inputs))input.value=profile[k]
+        message.textContent=resetProfile?'已恢复配置文件值':'已保存'
+      }catch{message.textContent='未确认保存结果，请刷新后核对'}
+      finally{controls.forEach(c=>c.disabled=false)}
+    }
+    form.onsubmit=e=>{e.preventDefault();submit(false)}
+    restore.onclick=()=>{if(confirm('恢复 clock.json 中的设备名称、所属服务和区域？'))submit(true)}
+  }
   function create(r){
     const info=el('details'), row=el('summary','','phc-grid')
-    const title=el('strong',r.Name)
-    title.append(el('small',[r.Region,r.IP].filter(Boolean).join(' · ')))
+    const title=el('strong')
+    function paintTitle(){
+      title.replaceChildren(document.createTextNode(r.Name),el('small',[r.Service,r.Region,r.IP].filter(Boolean).join(' · ')))
+    }
     const state=el('span'),ntp=el('span','','phc-ntp'),ptp=el('span','','phc-ptp'),pos=el('span','','phc-pos'),bar=el('span','','history'),time=el('time')
     for(let i=0;i<24;i++)bar.append(el('i'))
     row.append(title,state,ntp,ptp,pos,bar,time)
     const nav=el('div','','phc-nav'),body=el('div','','phc-body')
-    const tabs=['实时报文','NTP 配置','PTP 配置'].map((name,i)=>{
+    const tabs=['实时报文','NTP 配置','PTP 配置','设备资料'].map((name,i)=>{
       const btn=el('button',name)
       btn.type='button'
-      btn.onclick=()=>select(i)
+      btn.onclick=()=>{if(i!==active)select(i)}
       nav.append(btn)
       return btn
     })
@@ -85,6 +149,7 @@
       tabs.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)))
       body.replaceChildren()
       if(i===0)live(r,body)
+      else if(i===3)edit(r,body,p=>{Object.assign(r,p);paintTitle()})
       else guides(r,i,body)
     }
     info.append(row,nav,body)
@@ -92,6 +157,7 @@
     panel.append(info)
     return {info,stream:()=>info.open&&active===0,paint(next){
       r=next
+      paintTitle()
       state.className='badge '+(!r.At||r.State==='检测中'?'pending':r.State==='正常'?'ok':r.State==='未响应'?'down':'warn')
       state.textContent=r.State
       ntp.textContent=r.NTP?'Stratum '+r.Stratum+' · LI '+r.Leap:'NTP —'
@@ -115,6 +181,7 @@
     if(!key){reset();return}
     panel.hidden=main.hidden||overview.hidden
     if(panel.hidden||pending||document.hidden)return
+    const version=generation
     pending=true
     last=Date.now()
     try{
@@ -122,12 +189,13 @@
       if(resp.status===401){reset();return}
       if(!resp.ok)throw Error()
       const rows=await resp.json()
+      if(version!==generation)return
       if(sessionStorage.getItem('pulse')!==key){reset();return}
       error.hidden=true
       count.textContent=' '+rows.length
-      for(const [id,d] of devices)if(!rows.some(r=>r.IP+'@'+r.Domain+'@'+r.Name+'@'+r.Region===id)){d.info.remove();devices.delete(id)}
+      for(const [id,d] of devices)if(!rows.some(r=>r.IP+'@'+r.Domain===id)){d.info.remove();devices.delete(id)}
       for(const r of rows){
-        const id=r.IP+'@'+r.Domain+'@'+r.Name+'@'+r.Region
+        const id=r.IP+'@'+r.Domain
         if(!devices.has(id))devices.set(id,create(r))
         devices.get(id).paint(r)
       }

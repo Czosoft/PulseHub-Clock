@@ -6,9 +6,9 @@
 
 ## 界面预览
 
-以下为演示数据。[手机预览](https://github.com/Czosoft/PulseHub-Clock/blob/v0.2.0/docs/mobile.png)
+以下为演示数据。[手机预览](https://github.com/Czosoft/PulseHub-Clock/blob/v0.2.1/docs/mobile.png)
 
-![授时设备实时报文](https://raw.githubusercontent.com/Czosoft/PulseHub-Clock/v0.2.0/docs/desktop.png)
+![授时设备实时报文](https://raw.githubusercontent.com/Czosoft/PulseHub-Clock/v0.2.1/docs/desktop.png)
 
 ## 安装前
 
@@ -45,7 +45,7 @@ sudo nano plugins/clock/clock.json
 {
   "ShowPosition": false,
   "Devices": [
-    { "Name": "NTP-01", "IP": "10.0.0.7", "Region": "机房 A", "Domain": 0, "MonitorPTP": true }
+    { "Name": "TIME-01", "Service": "网络授时", "IP": "10.0.0.7", "Region": "机房 A", "Domain": 0, "MonitorPTP": true }
   ]
 }
 ```
@@ -74,6 +74,14 @@ sudo docker compose logs --tail 40 clock clock-ptp
 - 点开设备查看最新 Sync、Follow_Up 和 Announce 的序号、长度及接收时间。双步配对按来源、域和序号匹配，允许 2 秒乱序。最近 60 秒已配对数除以已到期或已配对的 Sync 数即配对率。没有收到的 Sync 不计入分母，不能据此推断端到端精度或丢包率。单步模式无需 Follow_Up。
 - 启动后预留 8 秒接收报文。Sync 和 Announce 若连续至少 6 秒且超过 3 个通告周期未收到，显示中断。监听器心跳中断单独提示。NTP 和 PTP 配置页提供客户端示例，页面本身不会修改设备或操作系统。
 - 近 24 小时从左到右由旧到新，每格显示该小时内最严重的综合状态。绿色正常，橙色告警，红色未响应，灰色没有采样。鼠标悬停可查看时间段。每分钟保留最严重的采样，按 IP 和域号保存到 `plugins/clock/state/history.json`，不会保存原始报文或坐标。首次安装不会补造历史。不要将运行中的 state 目录复制到其他 Hub。
+
+## 编辑设备资料
+
+在「运行概览 → 授时设备」展开设备，选择「设备资料」。填写设备名称、所属服务和区域，点击「保存修改」。名称必填，其余两项可留空，每项最多 120 字节。修改立即生效，无需重启。示例名称为 TIME-01，所属服务为网络授时。
+
+页面沿用 Hub 管理登录，将修改保存在 `plugins/clock/state/profiles.json`。设备以 IP 和 PTP 域号识别，改名不影响采集、配对或 24 小时历史。「恢复配置文件值」会清除该设备的页面覆盖值，恢复本次启动加载的配置。改 IP 或域号后视为另一台设备。
+
+![设备资料编辑](https://raw.githubusercontent.com/Czosoft/PulseHub-Clock/v0.2.1/docs/edit.png)
 
 ## 修改设备
 

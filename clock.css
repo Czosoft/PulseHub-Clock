@@ -55,3 +55,22 @@
  .phc-packets span:nth-child(n+3){color:var(--sub)}
 }
 @media(max-width:800px){#pulse-clock{margin-bottom:10px}}
+
+.phc-inputs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.phc-inputs label{margin:0;min-width:0}
+.phc-inputs input{min-width:0}
+.phc-inputs input::placeholder{color:var(--sub)}
+.phc-actions{display:flex;align-items:center;gap:16px;margin-top:16px}
+.phc-actions button{min-height:40px}
+.phc-actions button:first-child{color:var(--sub)}
+.phc-actions button:first-child:hover{color:var(--green)}
+.phc-message{margin-left:auto;color:var(--ink)}
+@container(max-width:750px){
+ .phc-inputs{grid-template-columns:1fr;gap:12px}
+ .phc-nav{justify-content:space-between;gap:4px}
+ .phc-nav button{white-space:nowrap}
+ .phc-actions{flex-wrap:wrap;justify-content:space-between;gap:8px}
+ .phc-message{order:3;width:100%}
+ .phc-message:empty{display:none}
+}
+@container(max-width:330px){.phc-nav button{font-size:12px}}

@@ -1,6 +1,6 @@
 {
   "ShowPosition": false,
   "Devices": [
-    { "Name": "NTP-01", "IP": "填写设备内网IPv4", "Region": "机房 A" }
+    { "Name": "TIME-01", "Service": "网络授时", "IP": "填写设备内网IPv4", "Region": "机房 A" }
   ]
 }

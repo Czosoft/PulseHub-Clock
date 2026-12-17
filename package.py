@@ -17,7 +17,7 @@ files = {
     plugin + "clock.json": root / "clock.example.json",
 }
 for name in ["README.md", "LICENSE", "Dockerfile", ".dockerignore", "main.go",
-             "go.mod", "probe.go", "ptp.go", "history.go", "ptp_test.go", "clock.js", "clock.css", "clock_test.go"]:
+             "go.mod", "profiles.go", "profiles_test.go", "probe.go", "ptp.go", "history.go", "ptp_test.go", "clock.js", "clock.css", "clock_test.go"]:
     files[plugin + name] = root / name
 
 example = json.loads(files[plugin + "clock.json"].read_text(encoding="utf-8"))
