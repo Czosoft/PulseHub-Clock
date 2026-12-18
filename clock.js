@@ -1,5 +1,8 @@
 (() => {
   'use strict'
+  const standalone=location.pathname==='/plugins/clock/'
+  if(!standalone&&(!document.currentScript?.isConnected||document.querySelector('#pulse-clock')))return
+  if(standalone&&!sessionStorage.getItem('pulse')){location.replace('/');return}
   const overview=document.querySelector('#overview'), main=document.querySelector('main')
   if (!overview || !main || new URLSearchParams(location.search).get('demo')==='1') return
   const el=(tag,text='',cls='')=>{
@@ -105,7 +108,7 @@
       controls.forEach(c=>c.disabled=true)
       message.textContent='正在保存…'
       try{
-        const resp=await fetch('/_clock/devices/'+device.IP+'/'+device.Domain,{
+        const resp=await fetch('/plugins/clock/api/devices/'+device.IP+'/'+device.Domain,{
           method:resetProfile?'DELETE':'PUT',
           headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
           body:resetProfile?undefined:JSON.stringify(values),signal:AbortSignal.timeout(10000)
@@ -185,8 +188,8 @@
     pending=true
     last=Date.now()
     try{
-      const resp=await fetch('/_clock/status',{headers:{Authorization:'Bearer '+key},cache:'no-store',signal:AbortSignal.timeout(10000)})
-      if(resp.status===401){reset();return}
+      const resp=await fetch('/plugins/clock/api/status',{headers:{Authorization:'Bearer '+key},cache:'no-store',signal:AbortSignal.timeout(10000)})
+      if(resp.status===401){reset();if(standalone)location.replace('/');return}
       if(!resp.ok)throw Error()
       const rows=await resp.json()
       if(version!==generation)return
@@ -206,6 +209,14 @@
   for(const node of [main,overview])watcher.observe(node,{attributes:true,attributeFilter:['hidden']})
   document.addEventListener('visibilitychange',update)
   document.querySelector('#refresh')?.addEventListener('click',update)
-  setInterval(()=>{if([...devices.values()].some(d=>d.stream())||Date.now()-last>=14500)update()},1000)
+  const timer=setInterval(()=>{if([...devices.values()].some(d=>d.stream())||Date.now()-last>=14500)update()},1000)
+  if(!standalone)window.addEventListener('pulse-unmount-clock',()=>{
+    clearInterval(timer)
+    watcher.disconnect()
+    document.removeEventListener('visibilitychange',update)
+    document.querySelector('#refresh')?.removeEventListener('click',update)
+    generation++
+    panel.remove()
+  },{once:true})
   update()
 })()

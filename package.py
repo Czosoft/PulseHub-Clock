@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 root = Path(__file__).resolve().parent
 dist = root / "dist"
@@ -13,11 +13,13 @@ dist.mkdir(exist_ok=True)
 build.mkdir(exist_ok=True)
 plugin = "plugins/clock/"
 files = {
+    "Clock-安装与卸载.txt": root / "Clock-安装与卸载.txt",
+    "pulsehub-clock.sh": root / "pulsehub-clock.sh",
     "compose.override.yaml": root / "compose.override.yaml",
     plugin + "clock.json": root / "clock.example.json",
 }
 for name in ["README.md", "LICENSE", "Dockerfile", ".dockerignore", "main.go",
-             "go.mod", "profiles.go", "profiles_test.go", "probe.go", "ptp.go", "history.go", "ptp_test.go", "clock.js", "clock.css", "clock_test.go"]:
+             "go.mod", "profiles.go", "profiles_test.go", "probe.go", "ptp.go", "history.go", "ptp_test.go", "clock.js", "clock.css", "index.html", "plugin.json", "clock_test.go"]:
     files[plugin + name] = root / name
 
 example = json.loads(files[plugin + "clock.json"].read_text(encoding="utf-8"))
@@ -34,7 +36,13 @@ for arch in ("amd64", "arm64"):
 archive = dist / "PulseHub-Clock.zip"
 with ZipFile(archive, "w", compression=ZIP_DEFLATED) as z:
     for dest, path in files.items():
-        z.write(path, dest)
+        entry = ZipInfo(dest)
+        entry.create_system = 3
+        entry.external_attr = (0o100755 if dest.endswith(".sh") else 0o100644) << 16
+        data = path.read_bytes()
+        if dest.endswith(".sh"):
+            data = data.replace(b"\r\n", b"\n")
+        z.writestr(entry, data, compress_type=ZIP_DEFLATED)
 with ZipFile(archive) as z:
     if set(z.namelist()) != set(files) or z.testzip() is not None:
         raise ValueError("Invalid archive")

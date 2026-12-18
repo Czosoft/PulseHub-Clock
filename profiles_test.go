@@ -28,7 +28,7 @@ func TestEditOnlyKnownDevice(t *testing.T) {
 	}
 	m := start()
 	send := func(method, path, key, data string, want int) {
-		r := httptest.NewRequest(method, "/_clock/devices/10.0.0.1/"+path, strings.NewReader(data))
+		r := httptest.NewRequest(method, "/api/devices/10.0.0.1/"+path, strings.NewReader(data))
 		r.Header.Set("Authorization", key)
 		w := httptest.NewRecorder()
 		plugin(m, u, hub.Client().Transport).ServeHTTP(w, r)

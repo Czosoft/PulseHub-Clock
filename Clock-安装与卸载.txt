@@ -1,0 +1,59 @@
+PulseHub Clock 授时插件 · 安装与卸载
+
+在 Linux 服务器上进入 Hub-Docker 部署目录。这里能看到 compose.yaml、.env 和 data/。
+用新版 PulseHub-Clock.zip，放在该目录。旧版本也可以用新版脚本卸载。
+已有 Clock 时，请先只提取脚本，避免覆盖原有端口配置和设备列表。
+
+    sudo unzip -o PulseHub-Clock.zip pulsehub-clock.sh
+
+一、首次安装
+
+先登录 Hub 确认顶部有「插件」菜单。还没有时，请先按 Hub 更新包说明升级。
+已装旧版 Clock 的用户请看第三节。已有其他插件共用覆盖文件请看第四节。
+
+    sudo sh pulsehub-clock.sh install
+    sudo nano plugins/clock/clock.json
+
+把“填写设备内网IPv4”改成授时设备的真实内网地址，保留双引号。保存后执行
+
+    sudo sh pulsehub-clock.sh up
+
+脚本构建离线镜像，校验设备配置和证书，再启动 clock、clock-ptp。
+刷新原管理地址，在「插件 → 授时设备」和「运行概览」查看。无需新增管理端口。
+若曾关闭插件入口，在「插件 → 插件管理」重新开启。检查日志可执行
+
+    sudo docker compose logs --tail 40 clock clock-ptp
+
+二、卸载现有 Clock，保留配置和历史
+
+如只想隐藏页面，在「插件管理」关闭入口即可，后台采集仍继续。
+要移除标准安装的 Clock，请先按开头的命令提取新版脚本，再执行
+
+    sudo sh pulsehub-clock.sh uninstall
+
+脚本识别原版覆盖文件，只移除 Clock 的容器，保留镜像。旧版占用管理端口时，
+脚本会重建 Hub 容器以恢复原入口，管理页会短暂中断。用原地址登录确认。
+配置、设备资料、历史和原覆盖文件移入脚本打印的 clock-backup-XXXXXXXX 目录。
+Hub 的 .env、data/ 和 Notify 保留。若脚本提示覆盖配置有修改，请看第四节。
+
+三、已有 Clock，想升级到统一入口
+
+升级不需要先卸载。旧版由 clock 映射管理端口，配置中可见 HUB_ADMIN_PORT 或 !override。
+请按 PulseHub-Hub-Update.zip 内「先读我.txt」的「旧版 Clock 联合升级」执行。
+已经使用统一入口、只更新 Clock 时，按 plugins/clock/README.md 的「升级」操作。
+若已卸载后重装，在 install 后、up 前，从对应备份的 clock/ 取回 clock.json。
+按需取回 state/history.json 和 state/profiles.json 并保持属主 10001:10001，跳过 ptp.sock。
+
+四、共用或自定义 Compose 文件
+
+先备份原配置。安装时只解压 plugins/clock/*，按 README 准备 state 目录、编辑 clock.json，
+把压缩包中 compose.override.yaml 的 clock 和 clock-ptp 两个服务合并到自己的配置中。
+卸载时先执行 sudo docker compose config --services 查看实际服务名，保留原配置执行
+
+    sudo docker compose rm -sf clock-ptp clock
+
+若仅有 clock 就只写 clock。随后编辑共用文件，只移除 Clock 的服务段和由旧版 Clock
+添加的 hub 端口覆盖，保留其他配置。执行 sudo docker compose config --quiet 校验。
+旧版需执行 sudo docker compose up -d --no-build --no-deps hub 恢复管理端口。
+最后将 plugins/clock 移到 plugins 目录外备份，刷新界面。使用 -f 或 COMPOSE_FILE 时，
+所有命令应沿用原部署的配置文件和项目名。

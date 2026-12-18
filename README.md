@@ -4,6 +4,18 @@
 
 [下载插件 ZIP](https://github.com/Czosoft/PulseHub-Clock/releases/latest/download/PulseHub-Clock.zip) · [下载 SHA256SUMS](https://github.com/Czosoft/PulseHub-Clock/releases/latest/download/SHA256SUMS) · [版本记录](https://github.com/Czosoft/PulseHub-Clock/releases)
 
+## 快速安装与卸载
+
+将新版安装包放入 Linux 服务器的 Hub-Docker 目录，在该目录操作。首次安装需要带「插件」菜单的 Hub。已有 Clock 时先只提取脚本，保护现有配置。
+
+```sh
+sudo unzip -o PulseHub-Clock.zip pulsehub-clock.sh
+```
+
+- **首次安装**　执行 `sudo sh pulsehub-clock.sh install`，编辑 `plugins/clock/clock.json` 填写授时设备内网 IP，再执行 `sudo sh pulsehub-clock.sh up`。
+- **卸载新旧版本**　执行 `sudo sh pulsehub-clock.sh uninstall`。标准安装的设备配置和历史将移到 `clock-backup-XXXXXXXX/clock/`。旧版管理端口自动交还 Hub。
+- **升级**　保留现有插件，按下方「升级」操作。共用或自定义 Compose 文件请看[安装与卸载说明](Clock-安装与卸载.txt)。
+
 ## 界面预览
 
 以下为演示数据。[手机预览](https://github.com/Czosoft/PulseHub-Clock/blob/v0.2.1/docs/mobile.png)
@@ -12,7 +24,7 @@
 
 ## 安装前
 
-已在 PulseHub **v1.3.3** 的 Linux amd64 Docker 部署上验证。包内也提供 Linux arm64 程序。需要 Docker Compose 2.24.4 或更高版本以支持 `!override`。其他 Hub 版本需核对页面结构、证书格式、内部端口和登录接口。
+本版需要带「插件」菜单的 PulseHub Linux Docker Compose 发行包，支持 amd64 和 arm64。Clock 独立运行，管理端口由 Hub 提供，无需安装 Notify。若旧版 Clock 已占用管理端口，请直接看「升级」。
 
 在运行中的 **Hub-Docker 目录**执行以下命令。该目录应包含原版 `compose.yaml`、`.env` 和 `data/`。确认 hub 正在运行，证书文件已生成，并检查是否已存在其他覆盖配置。
 
@@ -25,7 +37,7 @@ ls -d compose.override.* docker-compose.override.* plugins/clock 2>/dev/null
 
 最后一条没有输出时可首次安装。已有本插件请看「升级」。已有其他覆盖配置时请手动合并服务及端口，下面的安装和停用命令假设本插件独占 `compose.override.yaml`。使用自定义 `-f` 或 `COMPOSE_FILE` 时需显式包含这份覆盖配置。
 
-## 首次安装
+## 手动首次安装
 
 将同一版本的 **PulseHub-Clock.zip** 和 **SHA256SUMS** 放进 Hub-Docker 目录。GitHub 的 Source code 包需要自行编译。校验成功后解压，编辑设备配置。
 
@@ -60,7 +72,7 @@ sudo docker compose up -d --no-build &&
 sudo docker compose ps
 ```
 
-首次启用会短暂重建 Hub 容器以调整端口映射，单独执行 restart 无法新增服务。打开原管理地址，使用原登录方式，强制刷新后在「运行概览 → 授时设备」查看最近查询时间。点击设备可展开详情。若显示未响应，检查容器到设备 UDP 9999、123 的连通性。
+登录原管理地址，打开「插件 → 授时设备」或查看「运行概览」中的授时面板。点击设备可展开详情。若显示未响应，检查容器到设备 UDP 9999、123 的连通性。
 
 ```bash
 sudo docker compose logs --tail 40 clock clock-ptp
@@ -95,7 +107,9 @@ sudo docker compose up -d --no-deps --force-recreate clock clock-ptp
 
 ## 升级
 
-将新版 ZIP 和校验文件放到 Hub-Docker 目录。以下命令备份插件和覆盖配置，并跳过现有的 `clock.json`。先确认新版本的兼容说明。
+若旧版 Clock 占用了 Hub 管理端口，请将新版 PulseHub-Hub-Update.zip 和 PulseHub-Clock.zip 放在 Hub-Docker 目录，按 Hub 更新包内「先读我.txt」的「旧版 Clock 联合升级」执行。需要先停止旧 clock 释放端口，再启动新版 Hub。保留原有 `clock.json` 和 `state/`。
+
+已使用统一入口时，以下命令仅更新 Clock。将新版 ZIP 和校验文件放到 Hub-Docker 目录，备份插件和覆盖配置，并跳过现有的 `clock.json`。
 
 ```bash
 sha256sum -c SHA256SUMS &&
@@ -110,29 +124,21 @@ sudo docker compose up -d --no-build &&
 sudo docker compose ps
 ```
 
-## 停用并恢复原入口
+## 停用和卸载
 
-插件接管了管理端口，只停止 clock 会导致管理页无法打开。以下命令移除插件容器、停用覆盖配置并恢复 Hub 的管理端口，保留插件文件和 Hub 数据。
-
-```bash
-sudo docker compose rm -sf clock-ptp clock &&
-sudo mv compose.override.yaml plugins/clock/compose.disabled.yaml &&
-sudo docker compose up -d --no-build &&
-sudo docker compose ps
-```
-
-若首次安装时 Compose 版本过低，无法解析配置且尚未启动插件，直接移走新增的 `compose.override.yaml` 即可。恢复原入口后可把 `plugins/clock` 移出部署目录完成卸载，或按下列命令重新启用。
+在「插件管理」关闭入口会隐藏授时页面和面板，后台仍在采集。已使用统一入口时，可运行 `sudo docker compose stop clock-ptp clock` 暂停采集，运行 `sudo sh pulsehub-clock.sh up` 恢复。
 
 ```bash
-sudo mv plugins/clock/compose.disabled.yaml compose.override.yaml &&
-sudo docker compose run --rm --no-deps -T clock check &&
-sudo docker compose up -d --no-build
+sudo unzip -o PulseHub-Clock.zip pulsehub-clock.sh &&
+sudo sh pulsehub-clock.sh uninstall
 ```
+
+脚本只处理已识别的标准版本。若覆盖配置有修改，请参考[手动卸载步骤](Clock-安装与卸载.txt)保留其他服务。旧版 Clock 占用管理端口时，卸载过程中管理页会短暂中断。
 
 ## 网络与权限
 
-- 插件作为独立容器处理原管理端口的 HTTPS 请求，在内存中给首页加上面板，并经 HTTPS 转发到 hub。插件校验 Hub 证书，状态查询每次由 Hub 校验管理令牌。管理请求和凭据会经过插件。仅安装受信任的插件包。
-- 管理代理 clock 以 UID 10001 运行，只读挂载 `data/dashboard.json`（含管理证书和私钥）及插件配置。不要公开这些运行文件。插件不保存登录令牌。管理端口默认 18443，插件故障时可按上节恢复。
+- Hub 从 `plugins/clock/plugin.json` 发现独立容器，代理 `/plugins/clock/`，并在运行概览加载授时面板。插件接口沿用当前标签页的 Hub 登录，每次由 Hub 校验管理令牌。只安装可信插件。
+- clock 以 UID 10001 运行，只读挂载 `data/dashboard.json`（含管理证书和私钥）及插件配置。不要公开这些运行文件。插件不保存登录令牌。管理端口默认 18443，插件故障时 Hub 保持可用。
 - 上报端口默认 19443，Windows 和 Linux 采集端继续通过 mTLS 直连原 Hub。无需更新客户端。两个项目独立发布。
 - 插件向设备发送普通内网 UDP 查询，未加密也不验证设备身份。仅在可信网络使用。每轮查询结束后等待 64 秒。列表每 15 秒读取最近结果，展开实时报文时每秒刷新一次，刷新页面不会增加板卡查询次数。
 

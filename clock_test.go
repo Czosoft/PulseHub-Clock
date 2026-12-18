@@ -60,7 +60,7 @@ func TestCheckBeforeActivation(t *testing.T) {
 	}
 }
 
-func TestHubAuthorizationAndInjection(t *testing.T) {
+func TestHubAuthorizationAndWidget(t *testing.T) {
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/nodes":
@@ -87,18 +87,24 @@ func TestHubAuthorizationAndInjection(t *testing.T) {
 		return res
 	}
 	for _, key := range []string{"", "Bearer invalid"} {
-		if w := get("/_clock/status", key); w.Code != 401 || w.Body.Len() != 0 {
+		if w := get("/api/status", key); w.Code != 401 || w.Body.Len() != 0 {
 			t.Fatal(w)
 		}
 	}
-	w := get("/_clock/status", "Bearer valid-for-test")
+	w := get("/api/status", "Bearer valid-for-test")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "test-device") || strings.Contains(w.Body.String(), "private hub response") {
 		t.Fatal(w)
 	}
 	html := get("/", "").Body.String()
-	for _, s := range []string{"hub", "/_clock/clock.css", "/_clock/clock.js"} {
+	for _, s := range []string{"PulseHub", "clock.css", "clock.js"} {
 		if !strings.Contains(html, s) {
 			t.Fatal(html)
+		}
+	}
+	for _, ext := range []string{".css", ".js"} {
+		w := get("/widget"+ext, "")
+		if w.Code != 200 || w.Body.Len() == 0 || w.Body.String() != get("/clock"+ext, "").Body.String() {
+			t.Fatal(ext, w.Code)
 		}
 	}
 }

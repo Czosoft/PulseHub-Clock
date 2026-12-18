@@ -1,0 +1,4 @@
+{
+ "id":"clock","name":"授时设备","version":"0.3.0",
+ "service":"clock","port":8443,"enabled":true,"overview":true
+}

@@ -1,7 +1,4 @@
 services:
-  hub:
-    ports: !override
-      - "${HUB_IP}:${HUB_REPORT_PORT}:9443"
   clock:
     build:
       context: ./plugins/clock
@@ -11,8 +8,6 @@ services:
     pull_policy: never
     depends_on:
       - hub
-    ports:
-      - "${HUB_IP}:${HUB_ADMIN_PORT}:8443"
     environment:
       HUB_IP: "${HUB_IP}"
     user: "10001:10001"

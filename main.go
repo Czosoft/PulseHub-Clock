@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"embed"
@@ -10,17 +9,15 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/http/httputil"
 	"net/netip"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-//go:embed clock.js clock.css
+//go:embed clock.js clock.css index.html
 var assets embed.FS
 
 type Device struct {
@@ -110,29 +107,7 @@ func (m *monitor) configure(f io.Reader, checkOnly bool) error {
 	return nil
 }
 
-func replace(r *http.Response, body []byte) {
-	r.Body.Close()
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	r.ContentLength = int64(len(body))
-	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
-	r.Header.Set("Cache-Control", "no-store")
-	r.Header.Del("ETag")
-	r.Header.Del("Last-Modified")
-}
 func plugin(m *monitor, upstream *url.URL, transport http.RoundTripper) http.Handler {
-	proxy := httputil.NewSingleHostReverseProxy(upstream)
-	proxy.Transport = transport
-	proxy.ModifyResponse = func(r *http.Response) error {
-		if r.StatusCode == 200 && r.Request.URL.Path == "/" && r.Request.Method == "GET" && strings.HasPrefix(r.Header.Get("Content-Type"), "text/html") {
-			original, e := io.ReadAll(r.Body)
-			if e != nil {
-				return e
-			}
-			original = bytes.Replace(original, []byte("</head>"), []byte(`<link rel="stylesheet" href="/_clock/clock.css"></head>`), 1)
-			replace(r, bytes.Replace(original, []byte("</body>"), []byte(`<script src="/_clock/clock.js"></script></body>`), 1))
-		}
-		return nil
-	}
 	mux := http.NewServeMux()
 	authorized := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -155,23 +130,20 @@ func plugin(m *monitor, upstream *url.URL, transport http.RoundTripper) http.Han
 			next(w, r)
 		}
 	}
-	mux.HandleFunc("PUT /_clock/devices/{ip}/{domain}", authorized(m.editProfile))
-	mux.HandleFunc("DELETE /_clock/devices/{ip}/{domain}", authorized(m.editProfile))
-	mux.HandleFunc("GET /_clock/status", authorized(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PUT /api/devices/{ip}/{domain}", authorized(m.editProfile))
+	mux.HandleFunc("DELETE /api/devices/{ip}/{domain}", authorized(m.editProfile))
+	mux.HandleFunc("GET /api/status", authorized(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		rows := m.snapshot(time.Now().UnixMilli(), false)
 		json.NewEncoder(w).Encode(rows)
 	}))
-	mux.Handle("GET /_clock/", http.StripPrefix("/_clock", http.FileServerFS(assets)))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/" {
-			r.Header.Set("Accept-Encoding", "identity")
-			for _, k := range []string{"If-Modified-Since", "If-None-Match", "Range"} {
-				r.Header.Del(k)
-			}
-		}
-		proxy.ServeHTTP(w, r)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Pulse-Plugin", "clock")
+		w.WriteHeader(204)
 	})
+	mux.HandleFunc("GET /widget.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, assets, "clock.js") })
+	mux.HandleFunc("GET /widget.css", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, assets, "clock.css") })
+	mux.Handle("GET /", http.FileServerFS(assets))
 	return mux
 }
 
