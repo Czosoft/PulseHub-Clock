@@ -9,7 +9,7 @@ PulseHub Clock 授时插件 · 安装与卸载
 一、首次安装
 
 先登录 Hub 确认顶部有「插件」菜单。还没有时，请先按 Hub 更新包说明升级。
-已装旧版 Clock 的用户请看第三节。已有其他插件共用覆盖文件请看第四节。
+已装旧版 Clock 的用户请看第三节。首次安装且其他插件共用覆盖文件时请看第四节。
 
     sudo sh pulsehub-clock.sh install
     sudo nano plugins/clock/clock.json
@@ -18,6 +18,7 @@ PulseHub Clock 授时插件 · 安装与卸载
 
     sudo sh pulsehub-clock.sh up
 
+默认自动识别 L2 和 L4。只显示已登记设备的 PTP 报文，不调整系统时钟。
 脚本构建离线镜像，校验设备配置和证书，再启动 clock、clock-ptp。
 刷新原管理地址，在「插件 → 授时设备」和「运行概览」查看。无需新增管理端口。
 若曾关闭插件入口，在「插件 → 插件管理」重新开启。检查日志可执行
@@ -40,7 +41,10 @@ Hub 的 .env、data/ 和 Notify 保留。若脚本提示覆盖配置有修改，
 
 升级不需要先卸载。旧版由 clock 映射管理端口，配置中可见 HUB_ADMIN_PORT 或 !override。
 请按 PulseHub-Hub-Update.zip 内「先读我.txt」的「旧版 Clock 联合升级」执行。
-已经使用统一入口、只更新 Clock 时，按 plugins/clock/README.md 的「升级」操作。
+已经使用统一入口时，在 Hub-Docker 目录放入新版 ZIP，直接运行，无需解压或合并。
+    sudo python3 PulseHub-Clock.zip update
+
+仅更新 clock、clock-ptp。保留 state、其他设备和其他服务。自动备份并校验修改。
 若已卸载后重装，在 install 后、up 前，从对应备份的 clock/ 取回 clock.json。
 按需取回 state/history.json 和 state/profiles.json 并保持属主 10001:10001，跳过 ptp.sock。
 
@@ -48,6 +52,7 @@ Hub 的 .env、data/ 和 Notify 保留。若脚本提示覆盖配置有修改，
 
 先备份原配置。安装时只解压 plugins/clock/*，按 README 准备 state 目录、编辑 clock.json，
 把压缩包中 compose.override.yaml 的 clock 和 clock-ptp 两个服务合并到自己的配置中。
+自动监听或启用 L2 时只给 clock-ptp 的 cap_add 增加 NET_RAW。
 卸载时先执行 sudo docker compose config --services 查看实际服务名，保留原配置执行
 
     sudo docker compose rm -sf clock-ptp clock

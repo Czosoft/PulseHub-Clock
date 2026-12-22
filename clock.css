@@ -74,3 +74,105 @@
  .phc-message:empty{display:none}
 }
 @container(max-width:330px){.phc-nav button{font-size:12px}}
+
+.phc-guide-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--border)}
+.phc-guide-head b{font-size:15px}
+.phc-guide-toggle{color:var(--green);border:1px solid #a9d5cb;border-radius:8px;min-height:38px;padding:0 13px;font-weight:600}
+.phc-guide-toggle::after{content:'';width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+.phc-guide-toggle[aria-expanded=true]::after{transform:translateY(2px) rotate(225deg)}
+.phc-guide-toggle:hover,.phc-guide-toggle[aria-expanded=true]{background:#edf8f4}
+.phc-manual{max-width:880px;font-size:14px;line-height:1.7}
+.phc-manual p{color:#435b68}
+.phc-steps{padding-left:24px;margin:18px 0 12px}
+.phc-steps li{padding-left:4px;margin:0 0 20px}
+.phc-steps li::marker{color:var(--green);font-weight:650}
+.phc-snippet{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:0 8px;background:var(--bg);border-radius:7px;padding:6px 8px 6px 12px;margin:8px 0 16px}
+.phc-snippet pre{background:none;margin:0;padding:7px 0;line-height:1.6;word-break:break-word}
+.phc-snippet button{color:var(--green);font-weight:600;font-size:13px;min-height:36px;padding:0 8px;border-radius:6px}
+.phc-snippet button:hover{background:#dff2ec}
+.phc-copy-status{grid-column:1/-1;color:var(--green);font-size:13px}
+.phc-nic{display:flex;align-items:center;gap:12px;margin:10px 0;font-size:13px}
+.phc-nic input,.phc-nic select{background:white;color:var(--ink);font:inherit;height:38px;min-width:0;width:145px;border:1px solid #bdcdd2;border-radius:6px;padding:0 10px}
+.phc-nic input[aria-invalid=true]{border-color:var(--down)}
+.phc-nic+small{color:var(--down)}
+@container(max-width:540px){
+ .phc-steps{padding-left:18px}
+ .phc-steps li{padding-left:1px}
+ .phc-snippet{grid-template-columns:1fr auto;align-items:center;padding:6px 10px}
+ .phc-snippet pre{grid-column:1/-1;min-width:0;padding:5px 0}
+ .phc-snippet button{grid-column:2;grid-row:2}
+ .phc-copy-status{grid-column:1;grid-row:2}
+ .phc-guide-head b{font-size:13px}
+ .phc-guide-toggle{padding:0 9px}
+}
+
+.phc-transport{display:flex;gap:3px;padding:3px;border-radius:8px;background:var(--bg);border:1px solid var(--border)}
+.phc-transport button{flex:1;white-space:nowrap;min-height:36px;padding:0 14px;border-radius:6px;font-size:13px;color:var(--sub)}
+.phc-transport button:hover{color:var(--green);background:#edf8f4}
+.phc-transport button[aria-pressed=true]{background:var(--green);color:white;font-weight:600}
+.phc-transport+small{margin-right:auto;margin-left:6px}
+.phc-guide-head button:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+@container(max-width:650px){
+ .phc-transport+small{order:3;width:100%;margin:0}
+ .phc-transport button{padding:0 8px}
+}
+@container(max-width:450px){
+ .phc-transport{width:100%}
+ .phc-transport button{padding:0 2px}
+ .phc-transport+small{order:0;flex:1;min-width:108px}
+ .phc-nic{flex-wrap:wrap;gap:5px 10px}
+}
+
+.phc-guide-toggle[hidden]{display:none}
+.phc-ptp-head:has(.phc-guide-toggle[hidden]){margin:0;padding:0;border:0}
+
+.phc .history i:hover{outline:2px solid var(--ink);outline-offset:1px}
+.phc-trends{font-variant-numeric:tabular-nums}
+.phc-trends button:focus-visible,.phc-plot:focus-visible,.phc-nav button:focus-visible{outline:2px solid var(--green);outline-offset:1px}
+.phc-range,.phc-trend-title,.phc-legend,.phc-legend span{display:flex;align-items:center;flex-wrap:wrap}
+.phc-range,.phc-trend-title{gap:8px 18px}
+.phc-range{justify-content:space-between;padding-bottom:12px;border-bottom:1px solid var(--border)}
+.phc-range b,.phc-trend-title b{font-size:14px;font-weight:600}
+.phc-period{display:flex;background:var(--bg);padding:3px;border-radius:7px;gap:2px}
+.phc-period button{padding:0 12px;min-height:32px;border-radius:5px;color:#475e69;font-size:12px;white-space:nowrap}
+.phc-period button:hover{background:#e2edea}
+.phc-period button[aria-pressed=true]{background:var(--green);color:white;font-weight:600}
+.phc-trends p button{color:var(--green);padding:8px}
+.phc-trend-title{margin:18px 0 10px;min-height:26px}
+.phc-at{color:#475e69}
+.phc-legend{margin-left:auto;gap:4px 16px;font-size:12px;color:#384e5a}
+.phc-legend span{gap:6px}
+.phc-legend span::before{content:"";background:var(--line);width:10px;height:10px;border-radius:2px}
+.phc-plot,.phc-axis{margin:0 14px 0 60px;position:relative}
+.phc-plot{height:104px;cursor:crosshair;touch-action:pan-y;background:linear-gradient(to bottom,transparent 0 6%,#e4ebed 6% 7%,transparent 7% 50%,#e4ebed 50% 51%,transparent 51% 94%,#e4ebed 94% 95%,transparent 95%)}
+.phc-plot svg{display:block;width:100%;height:100%}
+.phc-strip{height:20px;border-radius:3px;background:none}
+.phc-strip svg{border-radius:3px}
+.phc-marker,.phc-dot,.phc-tick{position:absolute;pointer-events:none}
+.phc-marker{top:0;bottom:0;border-left:1px solid #445d6c}
+.phc-dot{width:9px;height:9px;transform:translate(-50%,-50%);border:1.5px solid white;border-radius:50%}
+.phc-axis,.phc-tick{font-size:11px;color:#536873}
+.phc-axis{display:flex;justify-content:space-between;margin-top:4px}
+.phc-tick{transform:translateY(-50%);right:calc(100% + 8px);white-space:nowrap}
+.phc-no-points{background:var(--bg);color:#526675;text-align:center;padding:18px 10px;border-radius:4px}
+.phc-trends>div:last-child>small{margin-top:17px;padding-top:12px;border-top:1px solid var(--border);color:#536873}
+@container(max-width:680px){
+ .phc-range{gap:10px}
+ .phc-trend-title{gap:6px 12px}
+ .phc-trend-title .phc-legend{width:100%;gap:4px 10px}
+ .phc-period button{padding:0 7px;min-height:36px}
+ .phc-range .phc-period{width:100%}
+ .phc-range button{flex:1}
+ .phc-plot,.phc-axis{margin-inline:48px 5px}
+ .phc-tick{right:calc(100% + 5px)}
+ .phc-at{font-size:12px}
+ .phc-nav{overflow-x:auto;gap:14px;scrollbar-width:thin}
+ .phc-nav button{flex-shrink:0}
+}
+@container(max-width:390px){
+ .phc-nav{gap:10px;padding-inline:10px}
+ .phc-nav button{font-size:12px}
+ .phc-axis span:nth-child(even){display:none}
+ .phc-trend-title .phc-period button{padding:0 5px}
+ .phc-trend-title{gap:6px 8px}
+}

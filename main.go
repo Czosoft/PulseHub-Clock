@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -21,9 +23,10 @@ import (
 var assets embed.FS
 
 type Device struct {
-	Name, IP, Region, Service string
-	Domain                    uint8
-	MonitorPTP                *bool
+	Name, IP, Region, Service              string
+	Domain                                 uint8
+	MonitorPTP                             *bool
+	PTPTransport, PTPInterface, PTPClockID string
 }
 type Row struct {
 	Device
@@ -37,7 +40,7 @@ type Row struct {
 type monitor struct {
 	mu                 sync.RWMutex
 	rows               []Row
-	trackers           []tracker
+	trackers, ethernet []tracker
 	heartbeat, started int64
 	past               map[string]*record
 	profiles           profileStore
@@ -73,6 +76,9 @@ func (m *monitor) poll(i int, ip netip.Addr, positions bool) {
 		time.Sleep(64 * time.Second)
 	}
 }
+
+var ptpNIC = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$")
+
 func (m *monitor) configure(f io.Reader, checkOnly bool) error {
 	var cfg struct {
 		ShowPosition bool
@@ -84,12 +90,37 @@ func (m *monitor) configure(f io.Reader, checkOnly bool) error {
 		return fmt.Errorf("check clock.json (1-32 devices)")
 	}
 	seen := map[netip.Addr]bool{}
+	sources := map[string]bool{}
 	for _, d := range cfg.Devices {
 		ip, e := netip.ParseAddr(d.IP)
 		if e != nil || !ip.Is4() || !ip.IsPrivate() || seen[ip] || strings.TrimSpace(d.Name) == "" || len(d.Name) > 120 || len(d.Region) > 120 || len(d.Service) > 120 {
 			return fmt.Errorf("check private IPv4, duplicate IP or display name in clock.json")
 		}
 		seen[ip] = true
+		switch strings.ToUpper(d.PTPTransport) {
+		case "", "AUTO", "L4":
+			d.PTPTransport = strings.ToUpper(d.PTPTransport)
+			if d.PTPTransport == "" {
+				d.PTPTransport = "AUTO"
+			}
+			if d.PTPInterface != "" || d.PTPClockID != "" {
+				return fmt.Errorf("Auto/L4 uses HUB_IP: remove PTPInterface and PTPClockID for %s", d.IP)
+			}
+		case "L2":
+			d.PTPTransport = "L2"
+			d.PTPClockID = strings.ToLower(strings.ReplaceAll(d.PTPClockID, ".", ""))
+			_, err := hex.DecodeString(d.PTPClockID)
+			if err != nil || len(d.PTPClockID) != 16 || !ptpNIC.MatchString(d.PTPInterface) {
+				return fmt.Errorf("L2 requires PTPInterface and a 16-digit hexadecimal source PTPClockID for %s", d.IP)
+			}
+			id := fmt.Sprintf("%s/%d/%s", d.PTPInterface, d.Domain, d.PTPClockID)
+			if sources[id] {
+				return fmt.Errorf("duplicate L2 source %s", id)
+			}
+			sources[id] = true
+		default:
+			return fmt.Errorf("PTPTransport must be AUTO, L2 or L4 for %s", d.IP)
+		}
 		m.rows = append(m.rows, Row{Device: d, State: "首次查询中"})
 	}
 	if checkOnly {
@@ -97,6 +128,7 @@ func (m *monitor) configure(f io.Reader, checkOnly bool) error {
 	}
 	m.started = time.Now().UnixMilli()
 	m.trackers = make([]tracker, len(m.rows))
+	m.ethernet = make([]tracker, len(m.rows))
 	m.loadHistory()
 	if err := m.loadProfiles("/state/profiles.json"); err != nil {
 		log.Printf("device profiles unavailable: %v", err)
@@ -132,6 +164,7 @@ func plugin(m *monitor, upstream *url.URL, transport http.RoundTripper) http.Han
 	}
 	mux.HandleFunc("PUT /api/devices/{ip}/{domain}", authorized(m.editProfile))
 	mux.HandleFunc("DELETE /api/devices/{ip}/{domain}", authorized(m.editProfile))
+	mux.HandleFunc("GET /api/history/{ip}/{domain}", authorized(m.history))
 	mux.HandleFunc("GET /api/status", authorized(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		rows := m.snapshot(time.Now().UnixMilli(), false)
@@ -195,6 +228,12 @@ func main() {
 		}
 		tmp.Close()
 		os.Remove(tmp.Name())
+		for _, r := range m.rows {
+			if r.PTPTransport != "L4" && (r.MonitorPTP == nil || *r.MonitorPTP) {
+				fmt.Println("L2")
+				break
+			}
+		}
 		log.Printf("Hub certificate and configuration OK, %d devices", len(m.rows))
 		return
 	}

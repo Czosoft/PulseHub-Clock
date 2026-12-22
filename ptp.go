@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,35 +25,6 @@ func listenPTP() error {
 	if err = m.configure(f, true); err != nil {
 		return err
 	}
-	allowed := map[string]uint8{}
-	for _, r := range m.rows {
-		if r.MonitorPTP == nil || *r.MonitorPTP {
-			allowed[r.IP] = r.Domain
-		}
-	}
-	if len(allowed) == 0 {
-		log.Print("PTP disabled")
-		for {
-			time.Sleep(time.Hour)
-		}
-	}
-	var iface *net.Interface
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return err
-	}
-	for i := range interfaces {
-		addrs, _ := interfaces[i].Addrs()
-		for _, addr := range addrs {
-			ip, _, _ := net.ParseCIDR(addr.String())
-			if ip.String() == os.Getenv("HUB_IP") {
-				iface = &interfaces[i]
-			}
-		}
-	}
-	if iface == nil {
-		return fmt.Errorf("HUB_IP is not on a host interface")
-	}
 	var mu sync.Mutex
 	var out *net.UnixConn
 	send := func(data []byte) {
@@ -69,17 +41,88 @@ func listenPTP() error {
 			}
 		}
 	}
+	allowed := map[string]uint8{}
+	groups := map[string][]Device{}
+	for _, r := range m.rows {
+		if r.MonitorPTP != nil && !*r.MonitorPTP {
+			continue
+		}
+		if r.PTPTransport == "L2" {
+			groups[r.PTPInterface] = append(groups[r.PTPInterface], r.Device)
+		} else {
+			allowed[r.IP] = r.Domain
+			if r.PTPTransport == "AUTO" {
+				groups[""] = append(groups[""], r.Device)
+			}
+		}
+	}
+	if len(allowed) == 0 && len(groups) == 0 {
+		log.Print("PTP disabled")
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
+	if len(allowed) > 0 {
+		go func() {
+			for {
+				err := listenUDP(allowed, send)
+				log.Printf("PTP UDP: %v; retrying in 5s", err)
+				time.Sleep(5 * time.Second)
+			}
+		}()
+	}
+	for name, devices := range groups {
+		go func() {
+			for {
+				err := listenEthernet(name, devices, send)
+				log.Printf("L2 %s: %v; retrying in 5s", name, err)
+				time.Sleep(5 * time.Second)
+			}
+		}()
+	}
+	select {}
+}
+
+func hubInterface() (*net.Interface, error) {
+	var iface *net.Interface
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	for i := range interfaces {
+		addrs, _ := interfaces[i].Addrs()
+		for _, addr := range addrs {
+			ip, _, _ := net.ParseCIDR(addr.String())
+			if ip.String() == os.Getenv("HUB_IP") {
+				iface = &interfaces[i]
+			}
+		}
+	}
+	if iface == nil {
+		return nil, fmt.Errorf("HUB_IP is not on a host interface")
+	}
+	return iface, nil
+}
+
+func listenUDP(allowed map[string]uint8, send func([]byte)) error {
+	iface, err := hubInterface()
+	if err != nil {
+		return err
+	}
+	errors := make(chan error, 2)
 	for _, port := range []int{319, 320} {
 		conn, e := net.ListenMulticastUDP("udp4", iface, &net.UDPAddr{IP: net.ParseIP(group), Port: port})
 		if e != nil {
 			return e
 		}
+		defer conn.Close()
 		go func() {
 			var buf [2048]byte
 			for {
 				n, addr, err := conn.ReadFromUDP(buf[6:])
 				if err != nil {
-					log.Fatal(err)
+					errors <- err
+					return
 				}
 				domain, ok := allowed[addr.IP.String()]
 				if !ok || n < 34 || buf[10] != domain {
@@ -94,11 +137,66 @@ func listenPTP() error {
 			}
 		}()
 	}
-	log.Print("PTPv2 multicast listener ready on ", iface.Name)
+	log.Print("PTPv2 UDP multicast listener ready on ", iface.Name)
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
 	for {
-		send([]byte{1})
-		time.Sleep(time.Second)
+		select {
+		case err := <-errors:
+			return err
+		case <-tick.C:
+			send([]byte{1})
+		}
 	}
+}
+
+// Only use complete, unique neighbors on the Hub interface. Never assign an
+// unknown source by domain alone, even when there is only one configured clock.
+func localNeighbors(raw, iface string) map[string]string {
+	neighbors := map[string]string{}
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 6 || fields[5] != iface || (fields[2] != "0x2" && fields[2] != "0x6") {
+			continue
+		}
+		mac := strings.ToLower(fields[3])
+		if old, ok := neighbors[mac]; ok && old != fields[0] {
+			neighbors[mac] = ""
+		} else {
+			neighbors[mac] = fields[0]
+		}
+	}
+	return neighbors
+}
+
+// An Ethernet PTP message has no IP header. The configured IP is only the
+// internal device key. Port zero distinguishes it from UDP in the local socket.
+func forwardEthernet(buf []byte, devices []Device, sourceIP string, send func([]byte)) {
+	if len(buf) < 6+34 {
+		return
+	}
+	p, ok := decodePTP(buf[6:], 0)
+	if !ok {
+		return
+	}
+	for _, d := range devices {
+		if d.acceptsPTP(p) && (d.PTPTransport == "L2" || d.IP == sourceIP) {
+			copy(buf[:4], net.ParseIP(d.IP).To4())
+			binary.BigEndian.PutUint16(buf[4:], 0)
+			send(buf[:6+p.Size])
+			return
+		}
+	}
+}
+
+func (d Device) acceptsPTP(p packet) bool {
+	if (d.MonitorPTP != nil && !*d.MonitorPTP) || p.Domain != d.Domain {
+		return false
+	}
+	if d.PTPTransport == "L2" {
+		return p.Port == 0 && strings.HasPrefix(p.Source, d.PTPClockID+":")
+	}
+	return (d.PTPTransport == "AUTO" && p.Port == 0) || p.Port == 319 || p.Port == 320
 }
 
 func (m *monitor) receivePTP() error {
@@ -128,6 +226,21 @@ func (m *monitor) receivePTP() error {
 				m.mu.Unlock()
 				continue
 			}
+			if n == 5 && (buf[0] == 2 || buf[0] == 3) {
+				ip := net.IP(buf[1:5]).String()
+				m.mu.Lock()
+				for i, r := range m.rows {
+					if r.IP == ip && r.PTPTransport != "L4" {
+						if buf[0] == 2 {
+							m.ethernet[i].linkBeat = now
+						} else {
+							m.ethernet[i].unidentified = now
+						}
+					}
+				}
+				m.mu.Unlock()
+				continue
+			}
 			if n < 40 {
 				continue
 			}
@@ -138,8 +251,12 @@ func (m *monitor) receivePTP() error {
 			ip := net.IP(buf[:4]).String()
 			m.mu.Lock()
 			for i, r := range m.rows {
-				if r.IP == ip && r.Domain == p.Domain && (r.MonitorPTP == nil || *r.MonitorPTP) {
-					m.trackers[i].add(p, now)
+				if r.IP == ip && r.acceptsPTP(p) {
+					if p.Port == 0 {
+						m.ethernet[i].add(p, now)
+					} else {
+						m.trackers[i].add(p, now)
+					}
 					break
 				}
 			}
@@ -171,18 +288,18 @@ func decodePTP(b []byte, port int) (packet, bool) {
 	}
 	switch b[0] & 15 {
 	case 0:
-		if port != 319 {
+		if port != 0 && port != 319 {
 			return p, false
 		}
 		p.Type = "Sync"
 		p.TwoStep = b[6]&2 != 0
 	case 8:
-		if port != 320 {
+		if port != 0 && port != 320 {
 			return p, false
 		}
 		p.Type = "Follow_Up"
 	case 11:
-		if port != 320 || size < 64 {
+		if (port != 0 && port != 320) || size < 64 {
 			return p, false
 		}
 		p.Type = "Announce"
@@ -204,32 +321,46 @@ func decodePTP(b []byte, port int) (packet, bool) {
 }
 
 type ptpStatus struct {
+	ObservationNote        string
 	State                  string
 	Sync, Follow, Announce packet
 	Paired, Expected       int
 	Seen                   bool
 }
 type sequencePair struct{ sync, follow int64 }
+type packetBucket struct {
+	second int64
+	counts [3]int
+}
 type tracker struct {
+	traffic [60]packetBucket
 	ptpStatus
-	pairs  map[uint16]sequencePair
-	source string
-	first  int64
+	pairs                         map[uint16]sequencePair
+	source                        string
+	first, linkBeat, unidentified int64
 }
 
 func (t *tracker) add(p packet, now int64) {
 	if t.source != p.Source {
-		*t = tracker{source: p.Source, first: now, pairs: make(map[uint16]sequencePair)}
+		*t = tracker{linkBeat: t.linkBeat, source: p.Source, first: now, pairs: make(map[uint16]sequencePair)}
 	}
 	p.At = now
 	t.Seen = true
+	sec := now / 1000
+	slot := &t.traffic[sec%60]
+	if slot.second != sec {
+		*slot = packetBucket{second: sec}
+	}
 	switch p.Type {
 	case "Announce":
+		slot.counts[2]++
 		t.Announce = p
 		return
 	case "Sync":
+		slot.counts[0]++
 		t.Sync = p
 	case "Follow_Up":
+		slot.counts[1]++
 		t.Follow = p
 	}
 	pair := t.pairs[p.Sequence]
@@ -280,9 +411,13 @@ func (t *tracker) status(now, heartbeat, started int64, required *bool) ptpStatu
 		s.State = "未收到报文"
 	case now-t.first < 8000 && (s.Sync.At == 0 || s.Announce.At == 0):
 		s.State = "等待报文"
-	case s.Sync.At == 0 || now-s.Sync.At > ptpTimeout(s.Sync):
+	case s.Sync.At == 0:
+		s.State = "未收到 Sync"
+	case now-s.Sync.At > ptpTimeout(s.Sync):
 		s.State = "Sync 中断"
-	case s.Announce.At == 0 || now-s.Announce.At > ptpTimeout(s.Announce):
+	case s.Announce.At == 0:
+		s.State = "未收到 Announce"
+	case now-s.Announce.At > ptpTimeout(s.Announce):
 		s.State = "Announce 中断"
 	case s.Sync.TwoStep && s.Expected == 0:
 		s.State = "等待配对"

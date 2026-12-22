@@ -13,13 +13,14 @@ dist.mkdir(exist_ok=True)
 build.mkdir(exist_ok=True)
 plugin = "plugins/clock/"
 files = {
+    "__main__.py": root / "update_clock.py",
     "Clock-安装与卸载.txt": root / "Clock-安装与卸载.txt",
     "pulsehub-clock.sh": root / "pulsehub-clock.sh",
     "compose.override.yaml": root / "compose.override.yaml",
     plugin + "clock.json": root / "clock.example.json",
 }
 for name in ["README.md", "LICENSE", "Dockerfile", ".dockerignore", "main.go",
-             "go.mod", "profiles.go", "profiles_test.go", "probe.go", "ptp.go", "history.go", "ptp_test.go", "clock.js", "clock.css", "index.html", "plugin.json", "clock_test.go"]:
+             "go.mod", "profiles.go", "profiles_test.go", "probe.go", "ptp.go", "ethernet_linux.go", "ethernet_other.go", "history.go", "trends.go", "trends_test.go", "ptp_test.go", "clock.js", "clock.css", "index.html", "plugin.json", "clock_test.go"]:
     files[plugin + name] = root / name
 
 example = json.loads(files[plugin + "clock.json"].read_text(encoding="utf-8"))

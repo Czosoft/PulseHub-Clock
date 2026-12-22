@@ -21,6 +21,7 @@ identify() {
         711bbcaab47e80c3684fd70ed671f849d55db812c818e7b4469b5a3f513fc2be) layout=legacy_single ;;
         f39e388f5f2cb477e906ef053f5e9559ca1b61d588d90b0869ea6189304bc164) layout=legacy ;;
         7d89f90385a39a8ae1a31c597364061f6969c400e639c80b258689c5e21e959f) layout=current ;;
+        f371fffecf09e5c75a0dbd4681ad0adc140c9ff06b34a1f10e97f8d010546bbd) layout=current ;;
         *) fail "覆盖文件有修改或来自其他版本。未停止服务，请按说明手动处理共享配置。" ;;
     esac
     compose config --quiet
@@ -41,8 +42,20 @@ case "${1:-help}" in
         identify
         test "$layout" = current || fail "旧版 Clock 请先按联合升级说明操作。"
         compose build clock
-        compose run --rm --no-deps -T clock check
-        compose up -d --no-deps --no-build clock clock-ptp
+        transport=$(compose run --rm --no-deps -T clock check)
+        # Only the packaged listener gets NET_RAW, and only for enabled L2 devices.
+        caps=NET_BIND_SERVICE
+        if test "$transport" = L2; then caps="NET_BIND_SERVICE, NET_RAW"; fi
+        if ! grep -Fq "cap_add: [$caps]" "$override"; then
+            tmp=$(mktemp ./clock-compose-XXXXXXXX)
+            trap 'rm -f "$tmp"' EXIT
+            sed "s/cap_add: \[NET_BIND_SERVICE.*\]/cap_add: [$caps]/" "$override" > "$tmp"
+            docker compose -f compose.yaml -f "$tmp" config --quiet
+            chmod 644 "$tmp"
+            mv "$tmp" "$override"
+            trap - EXIT
+        fi
+        compose up -d --no-deps --force-recreate --no-build clock clock-ptp
         compose ps clock clock-ptp
         ;;
     uninstall)

@@ -14,7 +14,7 @@ sudo unzip -o PulseHub-Clock.zip pulsehub-clock.sh
 
 - **首次安装**　执行 `sudo sh pulsehub-clock.sh install`，编辑 `plugins/clock/clock.json` 填写授时设备内网 IP，再执行 `sudo sh pulsehub-clock.sh up`。
 - **卸载新旧版本**　执行 `sudo sh pulsehub-clock.sh uninstall`。标准安装的设备配置和历史将移到 `clock-backup-XXXXXXXX/clock/`。旧版管理端口自动交还 Hub。
-- **升级**　保留现有插件，按下方「升级」操作。共用或自定义 Compose 文件请看[安装与卸载说明](Clock-安装与卸载.txt)。
+- **升级**　保留现有插件，按下方「升级」操作。支持保留同一覆盖文件中的其他服务。更多安装方式见[安装与卸载说明](Clock-安装与卸载.txt)。
 
 ## 界面预览
 
@@ -35,7 +35,7 @@ sudo ls -l data/dashboard.json
 ls -d compose.override.* docker-compose.override.* plugins/clock 2>/dev/null
 ```
 
-最后一条没有输出时可首次安装。已有本插件请看「升级」。已有其他覆盖配置时请手动合并服务及端口，下面的安装和停用命令假设本插件独占 `compose.override.yaml`。使用自定义 `-f` 或 `COMPOSE_FILE` 时需显式包含这份覆盖配置。
+最后一条没有输出时可首次安装。已有本插件请看「升级」。已有 Clock 请直接使用下方独立升级命令，首次安装存在其他覆盖配置时请手动合并服务及端口，下面的安装和停用命令假设本插件独占 `compose.override.yaml`。使用自定义 `-f` 或 `COMPOSE_FILE` 时需显式包含这份覆盖配置。
 
 ## 手动首次安装
 
@@ -78,14 +78,42 @@ sudo docker compose ps
 sudo docker compose logs --tail 40 clock clock-ptp
 ```
 
+## 客户端安装手册
+
+从「运行概览」或「插件 → 授时设备」展开目标设备。点击「NTP 配置 → Chrony 安装手册」或「PTP 配置 → 二层以太网（L2）或 UDP/IPv4（L4）→ PTP 安装手册」。手册内置在插件中，支持逐段复制，收起后返回快速配置示例。
+
+- Chrony 手册面向使用 apt 的 AnduinOS、Ubuntu 和 Debian 客户端。命令自动填入目标设备 IP，说明如何检查服务、添加内网时间源、重载配置及确认实际选源。
+- PTP 手册面向 linuxptp 客户端，使用当前设备域号。输入实际网卡名后，时间戳检查、ptp4l 和 phc2sys 示例随之更新。两套方案均为 PTPv2 组播、E2E。L2 使用 -2，L4 使用 -4。先用 free_running 观测选源，再进行前台校时。选择按钮只展示配置，不会修改监听、授时设备或系统。
+- 在需要校时的客户端执行命令。页面不会在 Hub、容器或授时设备上自动安装程序。请避免同时用多个服务调整同一个时钟。
+
+## L2 和 L4 监听
+
+默认自动观测同一台设备的 L2 与 L4 报文，无需填写额外参数。PTP 配置页上的两个按钮只切换客户端安装手册和命令示例。插件不会发送 PTP 请求、参与主时钟选举或调整时钟。原有 NTP 和位置查询继续运行。
+
+- **UDP/IPv4（L4）** 按设备 IP 和域号识别。
+- **二层以太网（L2）** 只接收 0x88F7 组播。使用 HUB_IP 所在接口的 IPv4 邻居表按源 MAC 匹配已登记设备，并核对域号。仅有一个物理端口的网桥会在该端口接收，使用内核过滤器在网桥处理前提取 PTP 帧。设备需在同一二层网络。若邻居缺失或源 MAC 对应多个 IP，来源不明的报文不会计入任何设备。
+- 两种传输分别统计。两者均有新鲜 Sync 时优先展示 L4。双步报文匹配指同一来源、域和序号的 Sync 与 Follow_Up 是否成对出现，不表示客户端已锁定。
+
+标准安装的更新命令会按需给 clock-ptp 增加 NET_RAW 权限。手动部署时，自动观测和 L2 需要为 clock-ptp 设置 cap_add 为 [NET_BIND_SERVICE, NET_RAW]。若只需 IPv4，可在设备中显式指定 PTPTransport 为 L4。仍兼容旧版的显式 L2 监听字段。
+
 ## PTP 与近 24 小时
 
-`clock-ptp` 是单独的 Linux 容器，使用宿主机网络，仅保留绑定低端口的 NET_BIND_SERVICE 能力。它以 UID 0、GID 10001 运行，只读挂载插件配置和状态目录，不挂载 Hub 私钥。监听器根据 `.env` 里的 HUB_IP 选择网卡，加入 224.0.1.129，接收 UDP 319、320。无需向公网映射这两个端口。需使用具有该 IP 的 Linux 主机，允许组播到达网卡，且端口没有被独占。无法监听时检查 `sudo docker compose logs --tail 40 clock-ptp`。
+`clock-ptp` 是单独的 Linux 容器，使用宿主机网络，默认只保留 NET_BIND_SERVICE，启用 L2 时额外需要 NET_RAW。它以 UID 0、GID 10001 运行，只读挂载插件配置和状态目录，不挂载 Hub 私钥。L4 监听器根据 `.env` 里的 HUB_IP 选择网卡，加入 224.0.1.129，接收 UDP 319、320。无需向公网映射这两个端口。需使用具有该 IP 的 Linux 主机，允许组播到达网卡，且端口没有被独占。无法监听时检查 `sudo docker compose logs --tail 40 clock-ptp`。
 
-- 已有配置默认域号为 0，按设备的内网 IPv4 和域号匹配。省略 `MonitorPTP` 时自动识别，首次收到有效 PTP 报文后才将其纳入告警。设为 `true` 可从首次启动就要求 PTP，设为 `false` 仅监测 NTP 和位置。仅支持 PTPv2 的 UDP/IPv4 组播。
+- 已有配置默认域号为 0。省略 `MonitorPTP` 时自动识别，首次收到有效 PTP 报文后才将其纳入告警。设为 `true` 可从首次启动就要求 PTP，设为 `false` 仅监测 NTP 和位置。
 - 点开设备查看最新 Sync、Follow_Up 和 Announce 的序号、长度及接收时间。双步配对按来源、域和序号匹配，允许 2 秒乱序。最近 60 秒已配对数除以已到期或已配对的 Sync 数即配对率。没有收到的 Sync 不计入分母，不能据此推断端到端精度或丢包率。单步模式无需 Follow_Up。
-- 启动后预留 8 秒接收报文。Sync 和 Announce 若连续至少 6 秒且超过 3 个通告周期未收到，显示中断。监听器心跳中断单独提示。NTP 和 PTP 配置页提供客户端示例，页面本身不会修改设备或操作系统。
+- 启动后预留 8 秒接收报文。历史记录只用于判断是否需要告警。本次启动尚未收到过的报文显示为未收到，只有本次收到过又超时才显示中断。看到「L2 来源未确认」时可对比 `sudo docker compose logs --tail 40 clock-ptp` 中的源 MAC 和 `ip neigh` 中的设备 IP。Sync 和 Announce 若连续至少 6 秒且超过 3 个通告周期未收到，显示中断。监听器心跳中断单独提示。NTP 和 PTP 配置页提供客户端示例，页面本身不会修改设备或操作系统。
 - 近 24 小时从左到右由旧到新，每格显示该小时内最严重的综合状态。绿色正常，橙色告警，红色未响应，灰色没有采样。鼠标悬停可查看时间段。每分钟保留最严重的采样，按 IP 和域号保存到 `plugins/clock/state/history.json`，不会保存原始报文或坐标。首次安装不会补造历史。不要将运行中的 state 目录复制到其他 Hub。
+
+## 历史趋势
+
+在运行概览或独立页展开授时设备，选择「历史趋势」查看近 1、6 或 24 小时。也可以直接点设备行里的小时色块，查看对应的 60 分钟。鼠标移动、触屏点选或聚焦图表后按左右键，所有图表会对齐到同一分钟。
+
+- 状态时间轴显示该分钟的最严重状态。升级前已有的状态记录继续保留。新增指标从升级后开始记录，空白表示没有可用样本。
+- NTP 沿用原有查询周期。往返耗时包含服务端处理时间，偏差估算为设备时间减去 Hub 时间，单位为微秒。偏差受网络不对称、系统调度和本机时钟影响。设备未同步或时间戳不可用时不显示偏差。Stratum 表示层级。
+- PTP 每分钟取最近一次观测，统计截至采样时最近 60 秒内收到的 Sync、Follow_Up、Announce 数量。启动或来源切换后的首个窗口可能不足 60 秒。按当前选中的传输方式分别统计。监听中断时留空，已识别来源且监听正常时可记录零条。
+- 双步匹配率与实时报文使用同一统计方法，无可统计的双步 Sync 时留空。图表展示报文观测情况，不能据此判断客户端校时偏差。
+- 历史数据按 IP 和域号保留最近 1440 分钟。每分钟及状态变化时写入原有 history.json。历史接口沿用 Hub 登录验证，打开趋势页后只加载当前设备，约每分钟刷新一次。
 
 ## 编辑设备资料
 
@@ -101,28 +129,20 @@ sudo docker compose logs --tail 40 clock clock-ptp
 
 ```bash
 sudo nano plugins/clock/clock.json
-sudo docker compose run --rm --no-deps -T clock check &&
-sudo docker compose up -d --no-deps --force-recreate clock clock-ptp
+sudo sh pulsehub-clock.sh up
 ```
 
 ## 升级
 
 若旧版 Clock 占用了 Hub 管理端口，请将新版 PulseHub-Hub-Update.zip 和 PulseHub-Clock.zip 放在 Hub-Docker 目录，按 Hub 更新包内「先读我.txt」的「旧版 Clock 联合升级」执行。需要先停止旧 clock 释放端口，再启动新版 Hub。保留原有 `clock.json` 和 `state/`。
 
-已使用统一入口时，以下命令仅更新 Clock。将新版 ZIP 和校验文件放到 Hub-Docker 目录，备份插件和覆盖配置，并跳过现有的 `clock.json`。
+在已使用统一入口的 Hub-Docker 目录放入新版 ZIP。使用 Python 3 直接运行安装包，自动备份要更新的文件并校验 Compose 配置。只重建 clock 和 clock-ptp。保留设备、插件开关、历史和其他服务。
 
-```bash
-sha256sum -c SHA256SUMS &&
-sudo tar --exclude='plugins/clock/state/ptp.sock' -czf "clock-backup-$(date +%Y%m%d-%H%M%S).tar.gz" compose.override.yaml plugins/clock &&
-sudo unzip -o PulseHub-Clock.zip -x plugins/clock/clock.json &&
-sudo mkdir -p plugins/clock/state &&
-sudo chown 10001:10001 plugins/clock/state &&
-sudo chmod 750 plugins/clock/state &&
-sudo docker compose build clock &&
-sudo docker compose run --rm --no-deps -T clock check &&
-sudo docker compose up -d --no-build &&
-sudo docker compose ps
-```
+~~~bash
+sudo python3 PulseHub-Clock.zip update
+~~~
+
+如需 NET_RAW，更新器只在 compose.override.yaml 的 clock-ptp 权限列表补上该项。预检发现其他服务也会变化时会停止。失败时保留备份目录。更新无需先解压覆盖配置文件。
 
 ## 停用和卸载
 
