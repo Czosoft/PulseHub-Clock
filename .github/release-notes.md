@@ -1,13 +1,15 @@
-授时设备详情新增「历史趋势」。可以查看近 1、6、24 小时的状态、NTP 偏差和往返耗时、PTP 报文数量与双步匹配率。点击小时色块可查看该小时的分钟明细。已有状态记录会保留，新增指标从升级后开始累积。
+PTP 安装手册新增常驻校时与验收步骤。打开「授时设备 → PTP 配置」，选择二层以太网（L2）或 UDP/IPv4（L4），再打开「PTP 安装手册」。已经确认选源的客户端可直接进入「常驻运行」。
 
-- 默认自动观测二层以太网（L2）和 UDP/IPv4（L4）的 PTPv2 组播。L2 需要设备与监听接口处在同一二层网络，标准升级会按需为 clock-ptp 添加 NET_RAW 权限。
-- 设备详情内置 Chrony 和 linuxptp 安装手册。选择 L2 或 L4 会切换命令示例，不会修改设备或系统时钟。
-- 已使用 Hub 统一入口的用户可以独立更新 Clock，保留设备配置、插件开关和历史记录。更新程序仅重建 clock 和 clock-ptp。
+- **配通验证**　检查组播、主时钟和偏差，区分只测量和前台校时。
+- **常驻运行**　按网卡、域号和时间戳模式生成可复制的 systemd 命令。硬件模式分别配置网卡时钟和系统时钟，软件模式只使用 ptp4l。
+- **验收与排障**　核对开机自启、实际选源和连续偏差，排查 `Waiting for ptp4l`，按需恢复原 NTP 服务。
 
-下载 **PulseHub-Clock.zip** 和 **SHA256SUMS**，放到现有的 Hub-Docker 目录。在该目录中执行以下命令。
+Clock 仅展示操作说明。校时命令由管理员在目标客户端执行。请先确认时间尺度，只有设备直接输出 UTC 时才选择「已确认 UTC」。
+
+使用 Hub 统一入口的现有安装可下载 **PulseHub-Clock.zip** 和 **SHA256SUMS**，在 Hub-Docker 目录执行以下命令。
 
 ```sh
 sha256sum -c SHA256SUMS && sudo python3 PulseHub-Clock.zip update
 ```
 
-安装包支持 Linux amd64 和 arm64。首次安装请查看[安装说明](https://github.com/Czosoft/PulseHub-Clock/blob/v0.6.0/README.md#快速安装与卸载)。旧版 Clock 仍占用管理端口时，请按[升级说明](https://github.com/Czosoft/PulseHub-Clock/blob/v0.6.0/README.md#升级)操作。
+支持 Linux amd64 和 arm64。首次安装请参阅[安装与升级说明](https://github.com/Czosoft/PulseHub-Clock/blob/v0.6.1/README.md#快速安装与卸载)。

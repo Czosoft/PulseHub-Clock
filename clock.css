@@ -83,6 +83,23 @@
 .phc-guide-toggle:hover,.phc-guide-toggle[aria-expanded=true]{background:#edf8f4}
 .phc-manual{max-width:880px;font-size:14px;line-height:1.7}
 .phc-manual p{color:#435b68}
+.phc-stage{display:flex;gap:20px;border-bottom:1px solid var(--border);margin:10px 0 14px}
+.phc-stage button{font-size:14px;color:var(--sub);min-height:42px;padding:0 2px;border-bottom:2px solid transparent}
+.phc-stage button[aria-pressed=true]{color:var(--green);font-weight:600;border-color:currentColor}
+.phc-stage button:focus-visible{outline:2px solid var(--green);outline-offset:-2px}
+.phc-params{display:flex;gap:10px 22px;flex-wrap:wrap}
+.phc-params .phc-nic{display:grid;gap:3px;margin:0;color:var(--sub)}
+.phc-params .phc-nic[hidden]{display:none}
+.phc-params+small{color:var(--down)}
+.phc-manual .phc-stage-note{margin-top:12px}
+@container(max-width:550px){
+ .phc-stage{gap:0;justify-content:space-between}
+ .phc-stage button{font-size:13px}
+ .phc-params{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .phc-params .phc-nic{grid-template-columns:minmax(0,1fr)}
+ .phc-params .phc-nic:last-child{grid-column:1/-1}
+ .phc-params .phc-nic :is(input,select){width:100%;padding:0 5px}
+}
 .phc-steps{padding-left:24px;margin:18px 0 12px}
 .phc-steps li{padding-left:4px;margin:0 0 20px}
 .phc-steps li::marker{color:var(--green);font-weight:650}

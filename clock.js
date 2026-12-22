@@ -77,61 +77,127 @@
       body.append(el('p','添加内网源会保留原有公网源。若只允许内网授时，先确认目标源可用，再备份并检查主配置、引入文件及 DHCP 下发的其他时间源。'))
       return
     }
-    step('安装工具并检查接口',l2?'在授时设备上选 L2、组播、E2E。客户端用同一二层网络上的物理网卡。网桥端口可以没有 IP，无需拆桥。':'在授时设备上选 UDP/IPv4、组播、E2E。部分设备标作 L4。客户端使用接收组播的 IPv4 接口，检查端口占用。',
-      "sudo apt update && sudo apt install linuxptp ethtool iproute2 tcpdump\nip -br addr\n"+(l2?"bridge link":"ip route get "+r.IP+"\nsudo ss -ulnp | grep -E ':(319|320)[[:space:]]'")+"\npgrep -a ptp4l\npgrep -a phc2sys\ntimedatectl status")
-    const nic=step('检查时间戳和报文','修改网卡名后，下面的命令会同步更新。硬件模式需要硬件收发时间戳和 PHC 编号。软件模式也需要收发时间戳，只有 software-receive 的网桥无法使用。')
-    const input=el('input'),label=el('label','客户端网卡','phc-nic'),hint=el('small')
+    ptpGuide(r,l2,body,steps,step)
+  }
+  function ptpUnit(unit,command,parent='',guard=''){
+    const dependency=parent?'BindsTo='+parent+'\nPartOf='+parent+'\n':''
+    const path='/etc/systemd/system/'+unit
+    return [
+      "sudo sh -C -c 'cat > "+path+"' <<'EOF'",
+      '[Unit]','Description=LinuxPTP '+unit,dependency+'After='+(parent||'network.target'),
+      'StartLimitIntervalSec=0','','[Service]','Type=exec',
+      guard+'ExecStart='+command+' -m -q',
+      'Restart=always','RestartSec=5s','StandardOutput=journal','StandardError=journal',
+      '','[Install]','WantedBy='+(parent||'multi-user.target'),'EOF'
+    ].join('\n')
+  }
+  function ptpGuide(r,l2,body,steps,step){
+    const nav=el('div','','phc-stage'),fields=el('div','','phc-params')
+    const input=el('input'),mode=el('select'),scale=el('select')
+    const hint=el('small'),note=el('p','','phc-stage-note')
+    const field=(label,control)=>{
+      const wrapper=el('label',label,'phc-nic')
+      wrapper.append(control)
+      fields.append(wrapper)
+      return wrapper
+    }
     input.value=l2?(r.PTPInterface||'eno2'):'eth0'
     input.maxLength=15
-    input.spellcheck=false
     input.autocomplete='off'
-    label.append(input)
-    hint.setAttribute('role','status')
-    nic.append(label,hint)
-    const mode=el('select')
-    for(const [value,text] of [['-H','硬件时间戳'],['-S','软件时间戳']]){
-      const option=el('option',text)
-      option.value=value
-      mode.append(option)
-    }
-    const probe=step('先测试选源','确认该接口没有其他 ptp4l 实例。测试只测量偏差，30 秒后退出。核对外部主时钟 ID 和 path delay，再开始校时。')
-    const start=step('启动 PTP 客户端','在终端一运行 ptp4l，保持窗口打开。-s 限制为客户端，-H 使用硬件时间戳并校准网卡时钟。若网卡只支持软件时间戳，请在下方选择软件模式。')
-    const modeLabel=el('label','时间戳模式','phc-nic'),modeNote=el('p')
-    modeLabel.append(mode)
-    start.append(modeLabel,modeNote)
-    step('核对主时钟和偏差','在终端二查询。确认端口进入 SLAVE 或 CLIENT 状态，检查 grandmasterIdentity 是否与「实时报文」中的 Grandmaster ID 一致，并观察 master offset 是否趋于稳定。同域有多台主时钟时，设备 IP 不会限定选源。',
-      "sudo pmc -u -b 0 -d "+r.Domain+" 'GET PORT_DATA_SET' 'GET PARENT_DATA_SET' 'GET CURRENT_DATA_SET' 'GET TIME_PROPERTIES_DATA_SET'")
-    const compare=step('检查网卡与系统时差','确认 ptp4l 持续输出 s2，观察偏差能否保持在零附近。若 pmc 只有 sending，检查 ptp4l 进程和管理套接字。以可信 UTC 核对时间尺度，时差接近 37 秒或时间尺度不明时先排查。')
-    const sync=step('可选 · 让系统跟随网卡时钟','在终端二运行。先确认网卡已锁定，停止其他系统校时服务。仅使用 systemd-timesyncd 时可用 sudo timedatectl set-ntp false，停止 phc2sys 后用 sudo timedatectl set-ntp true 恢复。')
-    const scale=el('select'),scaleLabel=el('label','授时时间尺度','phc-nic'),scaleNote=el('p')
+    input.spellcheck=false
+    mode.append(new Option('硬件时间戳','-H'),new Option('软件时间戳','-S'))
     scale.append(new Option('标准 PTP','ptp'),new Option('已确认 UTC','utc'))
-    scaleLabel.append(scale)
-    sync.append(scaleLabel,scaleNote)
-    body.append(el('p',l2?'收不到报文时，确认设备已启用 L2，检查物理网卡、VLAN 和交换机是否转发 0x88F7。切换设备输出前请核对其他 UDP 客户端。':'若一直处于 LISTENING，检查域号和 224.0.1.129 的 UDP 319、320 组播转发。'))
-    function refresh(){
-      const hardware=mode.value==='-H'
-      compare.hidden=sync.hidden=!hardware
-      scaleNote.textContent=scale.value==='utc'?'仅在厂家确认网卡时间与 UTC 一致后使用 -O 0。仅凭 not using PTP timescale 提示无法判定。':'使用 -w 等待 ptp4l 同步并读取 UTC 偏移。若提示 not using PTP timescale，先向厂家核实。'
-      modeNote.textContent=hardware?'硬件模式只校准网卡时钟。如需同步系统时间，核对主时钟后再执行最后一步。':'软件模式直接调整系统时间。请先确认没有 Chrony、systemd-timesyncd 等其他服务同时校准系统时钟，无需再运行 phc2sys。'
-      const name=input.value.trim()
-      const valid=/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(name)
-      input.setAttribute('aria-invalid',String(!valid))
-      hint.textContent=valid?'':'请输入真实网卡名，例如 enp3s0。'
-      const base='ptp4l -i '+name+' -s '+(l2?'-2':'-4')+' -E '+mode.value+' --domainNumber '+r.Domain
-      const filter=l2?'ether proto 0x88f7':'udp port 319 or udp port 320'
-      for(const [item,cmd] of [
-        [nic,"ethtool -T "+name+"\nsudo timeout 15 tcpdump -ni "+name+" -e -vv '"+filter+"'"],
-        [probe,'sudo timeout 30 '+base+' --free_running 1 -m'],
-        [start,'sudo '+base+' -m'],
-        [compare,'sudo phc_ctl '+name+' cmp'],
-        [sync,'sudo phc2sys -s '+name+' -c CLOCK_REALTIME '+(scale.value==='utc'?'-O 0':'-n '+r.Domain+' -w')+' -F 0 -m']
-      ]){
-        item.querySelector('.phc-snippet')?.remove()
-        if(valid&&!item.hidden)item.append(snippet(cmd,item.firstChild.textContent))
-      }
+    field('客户端网卡',input)
+    field('时间戳模式',mode)
+    const scaleField=field('授时时间尺度',scale)
+    hint.setAttribute('role','status')
+    nav.setAttribute('role','group')
+    nav.setAttribute('aria-label','PTP 安装步骤')
+    let page=0
+    for(const [i,title] of ['配通验证','常驻运行','验收与排障'].entries()){
+      const button=el('button',title)
+      button.type='button'
+      button.onclick=()=>{page=i;refresh()}
+      nav.append(button)
     }
-    scale.onchange=mode.onchange=refresh
-    input.oninput=refresh
+    body.insertBefore(nav,steps)
+    body.insertBefore(fields,steps)
+    body.insertBefore(hint,steps)
+    body.insertBefore(note,steps)
+    function refresh(){
+      const name=input.value.trim(),hw=mode.value==='-H',utc=scale.value==='utc'
+      const valid=/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(name)
+      scaleField.hidden=!hw
+      input.setAttribute('aria-invalid',String(!valid))
+      hint.textContent=valid?'':'请输入有效的客户端网卡名，例如 enp3s0。'
+      for(const [i,b] of [...nav.children].entries())b.setAttribute('aria-pressed',String(i===page))
+      steps.replaceChildren()
+      note.textContent=[
+        '先检查报文和选源，再前台试运行。已确认锁定的客户端可直接查看「常驻运行」。',
+        '在客户端 SSH 终端逐段执行。systemd 负责开机启动和异常退出后重试，断开 SSH 后校时继续。',
+        '服务运行中只说明进程还在。请核对选中的主时钟、持续更新的偏差和实际 UTC 时间。'
+      ][page]
+      if(!valid)return
+      const domain=r.Domain
+      const base='ptp4l -i '+name+' -s '+(l2?'-2':'-4')+' -E '+mode.value+' --domainNumber '+domain
+      const sync='phc2sys -s '+name+' -c CLOCK_REALTIME '+(utc?'-O 0':'-n '+domain+' -w')+' -F 0'
+      const a='ptp4l-'+name+'.service',b='phc2sys-'+name+'.service'
+      const units=hw?a+' '+b:a
+      const pmc='sudo pmc -u -b 0 -d '+domain
+      const query=pmc+" 'GET PORT_DATA_SET' 'GET PARENT_DATA_SET' 'GET CURRENT_DATA_SET' 'GET TIME_PROPERTIES_DATA_SET'"
+      const logs=unit=>'sudo journalctl -b -u '+unit+' -n 12 -o cat --no-pager'
+      const other='timedatectl status\nsystemctl list-units --type=service --state=running | grep -Ei \'chrony|timesyncd|ntp|timemaster|ptp4l|phc2sys\''
+      const scaleHelp=utc?
+        '仅在厂家确认网卡时间与 UTC 一致后使用 -O 0。仅凭 not using PTP timescale 或偏差很小无法确认。':
+        '标准 PTP 使用 -w 等待同步并读取 UTC 偏移。先确认 pmc 有回复，ptpTimescale 和 currentUtcOffsetValid 均为 1，偏移值正确。'
+      const stopOthers='先记录原时间服务。仅使用 systemd-timesyncd 时，可执行 sudo systemctl disable --now systemd-timesyncd。使用 Chrony 时停用实际的 chrony 或 chronyd 服务。确认没有其他进程调整系统时间。'
+      const identity='核对 grandmasterIdentity 与设备「实时报文」里的 Grandmaster ID。域号相同的其他主时钟也可能被选中，设备 IP 不限定选源。'
+      if(page===0){
+        step('安装工具并检查接口',l2?'选择同一二层网络上的物理接口。接口加入网桥且没有 IP 时也能使用 L2，无需拆桥。':'选择接收组播的 IPv4 接口，确认 UDP 319 和 320 未被其他进程占用。',
+          'sudo apt update && sudo apt install linuxptp ethtool iproute2 tcpdump\nip -br addr\n'+(l2?'bridge link':'ip route get '+r.IP+"\nsudo ss -ulnp | grep -E ':(319|320)[[:space:]]'")+'\npgrep -a ptp4l\npgrep -a phc2sys\n'+other)
+        step('确认能收到报文',hw?'检查硬件收发时间戳和 PHC 编号。看到 Sync 和 Announce 说明报文可达。':'软件模式也需要收发时间戳。只有 software-receive 的网桥无法使用。',
+          'ethtool -T '+name+'\nsudo timeout 15 tcpdump -ni '+name+" -e -vv '"+(l2?'ether proto 0x88f7':'udp port 319 or udp port 320')+"'")
+        step('只测量，30 秒后退出','确认没有其他 ptp4l 实例。free_running 只测偏差，不校时。检查选源和 path delay。',
+          'sudo timeout 30 '+base+' --free_running 1 -m')
+        step(hw?'前台校准网卡时钟':'前台校准系统时钟',hw?'在终端一运行并保持窗口打开。网卡锁定后，系统还需要 phc2sys 跟随网卡。':stopOthers+'软件模式直接校准系统，不需要 phc2sys。',
+          'sudo '+base+' -m')
+        step('核对主时钟','终端二检查 SLAVE 或 CLIENT 状态，观察 master offset 持续出现 s2 或 s3。'+identity,query)
+        if(hw){
+          step('检查网卡与系统时差',scaleHelp+' 将系统时间与可信 UTC 对照，时间尺度不明时先保留原有校时方式。','sudo phc_ctl '+name+' cmp\ndate -u')
+          step('前台校准系统时钟',stopOthers+' 在终端二运行，检查 CLOCK_REALTIME 偏差持续更新。退出前台程序后，按「常驻运行」接管。','sudo '+sync+' -m')
+        }
+        return
+      }
+      if(page===1){
+        step('交接前台进程','适用于使用 systemd 的 Linux 客户端。先在原终端按 Ctrl+C 结束手动校时，先停 phc2sys 再停 ptp4l。已有服务时用 systemctl cat 检查原配置。下面的创建命令遇到同名文件会停止，勿直接继续启用旧配置。',
+          "pgrep -ax 'ptp4l|phc2sys'\nsystemctl list-unit-files | grep -Ei 'ptp4l|phc2sys|timemaster'\n"+other)
+        step('创建 '+a,hw?'ptp4l 校准网卡。现有 NTP 可以先继续校准系统。':stopOthers+' 软件模式由 ptp4l 直接校准系统。',ptpUnit(a,base))
+        const enable=unit=>'sudo systemctl daemon-reload &&\nsudo systemd-analyze verify /etc/systemd/system/'+unit+' &&\nsudo systemctl enable --now '+unit
+        step('启用网卡接口上的 PTP 服务','观察 master offset 持续出现 s2 或 s3，核对主时钟身份。按 Ctrl+C 退出日志查看，后台服务继续运行。',
+          enable(a)+'\nsudo journalctl -fu '+a+' -o cat')
+        if(hw){
+          step('确认时间尺度',scaleHelp+' 核对实际 UTC。若有整秒级偏差，先检查时间尺度再接管。',query+'\nsudo phc_ctl '+name+' cmp\ndate -u')
+          const guard=utc?`TimeoutStartSec=90s\nExecStartPre=/bin/sh -c 'until journalctl -b -u ${a} --since=-6s -n 1 -o cat --no-pager | grep -Eq "master +offset +[+-]?[0-9]+ +s[23] "; do sleep 2; done'\n`:''
+          step('创建 '+b,utc?'启动前检查最近 6 秒的最新网卡日志，出现 s2 或 s3 才开始校时。此模式要求 ptp4l 持续记录逐次偏差。':'phc2sys 等待 ptp4l 在管理接口报告同步，随后校准系统时钟。',ptpUnit(b,sync,a,guard))
+          step('接管系统时钟',stopOthers+' 看到 CLOCK_REALTIME 偏差连续更新后，按 Ctrl+C 退出日志查看。',enable(b)+'\nsudo journalctl -fu '+b+' -o cat')
+        }
+        step('确认开机自启','每项都应显示 enabled 和 active。进程退出后等 5 秒重试，手动停止除外。断开 SSH 后重新登录，在「验收与排障」检查偏差。',
+          'systemctl is-enabled '+units+'\nsystemctl is-active '+units)
+        return
+      }
+      step('核对服务和实时偏差','重启主机后也可执行。每个服务只有一个主进程，NRestarts 不应持续增加。检查近期 master offset'+(hw?' 和 CLOCK_REALTIME 偏差都在更新，两路分别保持 s2 或 s3。':' 持续更新并保持 s2 或 s3。')+' 对照可信 UTC，确认日期和时间正确。',
+        'systemctl is-enabled '+units+'\nsystemctl show '+units+' -p Id -p ActiveState -p MainPID -p NRestarts\n'+logs(a)+(hw?'\n'+logs(b):'')+'\ndate -u')
+      step('确认主时钟与链路',identity+' '+(l2?'一直处于 LISTENING 时，检查域号、物理接口、VLAN 和 0x88F7 组播转发。':'一直处于 LISTENING 时，检查域号、IPv4 接口和 224.0.1.129 的 UDP 319、320 组播转发。')+' 断网后进程仍可能运行，单看系统相对网卡的偏差无法确认外部授时正常。',query)
+      if(hw){
+        step('持续显示 Waiting for ptp4l','检查端口是否锁定。pmc 只有 sending 时，检查域号和本机管理套接字。标准 PTP 需要有效 UTC 偏移，不能直接改成 -O 0。若已确认设备输出 UTC，可在「常驻运行」选择「已确认 UTC」，对照生成的服务内容更新已有文件。',
+          'sudo ss -xlpn | grep ptp4l\n'+pmc+" -s /run/ptp4lro 'GET PORT_DATA_SET' 'GET TIME_PROPERTIES_DATA_SET'\nsystemctl cat "+b)
+        step('修改已有系统校时服务后生效','仅在已核对并保存配置后执行。检查覆盖配置是否替换了 ExecStart，再单独重启 phc2sys。',
+          'sudo systemctl daemon-reload &&\nsudo systemd-analyze verify /etc/systemd/system/'+b+' &&\nsudo systemctl restart '+b+'\n'+logs(b))
+      }
+      step('按需恢复原 NTP','仅需回退时执行。先停止系统校时，确认进程退出，再恢复原有 NTP 服务。'+(hw?'网卡可继续跟随主时钟。':'')+'原先使用 systemd-timesyncd 时可用 sudo systemctl enable --now systemd-timesyncd，原先使用 Chrony 时只恢复原 Chrony 服务。',
+        'sudo systemctl disable --now '+(hw?b:a)+'\nsystemctl is-active '+(hw?b:a))
+    }
+    scale.onchange=mode.onchange=input.oninput=refresh
     refresh()
   }
   function guides(r,kind,body){
@@ -165,7 +231,7 @@
           add('客户端配置 · ptp-client.conf',l2?'在授时设备上选择 L2。使用接收 0x88F7 的物理网卡，即使网卡加入网桥且没有 IP 也可测试。':'在授时设备上选择 L4。使用接收 224.0.1.129 组播的 IPv4 接口，允许 UDP 319 和 320。',
             '[global]\nclientOnly 1\nnetwork_transport '+transport+'\ndelay_mechanism E2E\ndomainNumber '+r.Domain+'\n\n['+nic+']')
           add('启动客户端','把 '+nic+' 换成客户端实际接口，保存上面的配置为 ptp-client.conf。先检查硬件时间戳和已有进程，再启动校时。','sudo ptp4l -f ptp-client.conf -m')
-          page.append(el('p','以上命令供需要校时的客户端使用。Clock 仅观测报文，不会运行这些命令。'))
+          page.append(el('p','这条命令在前台运行。需要断开 SSH 后继续校时，请打开「PTP 安装手册 → 常驻运行」。Clock 只展示操作说明。'))
         }
       }
       for(const btn of choices.children)btn.setAttribute('aria-pressed',String(btn.value===selected))
