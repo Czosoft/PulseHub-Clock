@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"log"
 	"net"
@@ -11,7 +12,7 @@ import (
 )
 
 // Resolve the capture port separately from the interface owning the IP.
-func listenEthernet(name string, devices []Device, send func([]byte)) error {
+func listenEthernet(ctx context.Context, name string, devices []Device, send func([]byte)) error {
 	var nic *net.Interface
 	var err error
 	if name == "" {
@@ -40,10 +41,10 @@ func listenEthernet(name string, devices []Device, send func([]byte)) error {
 			}
 		}
 	}
-	return listenEthernetPort(nic, neighborNIC, name == "", devices, send)
+	return listenEthernetPort(ctx, nic, neighborNIC, name == "", devices, send)
 }
 
-func listenEthernetPort(nic *net.Interface, neighborNIC string, auto bool, devices []Device, send func([]byte)) error {
+func listenEthernetPort(ctx context.Context, nic *net.Interface, neighborNIC string, auto bool, devices []Device, send func([]byte)) error {
 	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -86,6 +87,9 @@ func listenEthernetPort(nic *net.Interface, neighborNIC string, auto bool, devic
 	nextLog := map[string]time.Time{}
 	var neighbors map[string]string
 	for {
+		if ctx.Err() != nil {
+			return nil
+		}
 		if time.Now().After(next) {
 			if auto {
 				raw, _ := os.ReadFile("/proc/net/arp")

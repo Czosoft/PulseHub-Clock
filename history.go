@@ -71,12 +71,12 @@ func (m *monitor) observedPTP(i int, r *Row, now int64) ptpStatus {
 	if rec := m.past[key(*r)]; required == nil && rec != nil && rec.Seen {
 		required = &rec.Seen
 	}
-	udp := m.trackers[i].status(now, m.heartbeat, m.started, required)
+	udp := m.trackers[i].status(now, m.heartbeat, max(m.started, r.changed), required)
 	if r.PTPTransport == "L4" || len(m.ethernet) <= i {
 		return udp
 	}
 	eth := &m.ethernet[i]
-	l2 := eth.status(now, eth.linkBeat, m.started, required)
+	l2 := eth.status(now, eth.linkBeat, max(m.started, r.changed), required)
 	if r.PTPTransport == "L2" {
 		return l2
 	}
@@ -98,7 +98,7 @@ func (m *monitor) observedPTP(i int, r *Row, now int64) ptpStatus {
 	} else if udp.Seen {
 		r.PTPTransport = "L4"
 	}
-	if now-m.started < 8000 || selected.State == "已停用" {
+	if now-max(m.started, r.changed) < 8000 || selected.State == "已停用" {
 		return selected
 	}
 	if eth.unidentified > 0 && now-eth.unidentified < 8000 {
@@ -133,7 +133,7 @@ func (m *monitor) snapshot(now int64, write bool) []Row {
 		r.PTP = m.observedPTP(i, r, now)
 		rec := m.past[key(*r)]
 		expected := rec.Seen || r.PTP.Seen
-		if write {
+		if write && !r.Detection.Direct {
 			rec.Seen = expected
 		}
 		if r.MonitorPTP != nil {
@@ -143,6 +143,11 @@ func (m *monitor) snapshot(now int64, write bool) []Row {
 		switch {
 		case r.At == 0:
 			level = 0
+		case r.Detection.Direct && !r.NTP:
+			level = 3
+			if r.PTP.State == "正常" {
+				level = 2
+			}
 		case r.State == "未响应":
 			level = 3
 			if r.PTP.State == "正常" {

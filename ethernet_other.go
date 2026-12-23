@@ -3,7 +3,8 @@
 package main
 
 import "errors"
+import "context"
 
-func listenEthernet(string, []Device, func([]byte)) error {
+func listenEthernet(context.Context, string, []Device, func([]byte)) error {
 	return errors.New("L2 monitoring requires Linux")
 }

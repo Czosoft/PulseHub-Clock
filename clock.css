@@ -193,3 +193,22 @@
  .phc-trend-title .phc-period button{padding:0 5px}
  .phc-trend-title{gap:6px 8px}
 }
+
+.phc-pos,.phc-ntp{overflow-wrap:anywhere}
+.phc-detect{display:grid;gap:14px}
+.phc-detect .phc-inputs[hidden]{display:none}
+.phc-detect .phc-inputs input{width:100%;margin-top:6px}
+.phc-detect .phc-actions,.phc-detect p{margin:0}
+.phc-modes{display:flex;width:fit-content;max-width:100%;padding:3px;background:#edf3f4;border-radius:7px}
+.phc-modes button{min-height:34px;padding:5px 16px;border-radius:5px;font-size:13px;color:var(--ink)}
+.phc-modes button:hover{color:var(--green-hover)}
+.phc-modes button[aria-pressed=true]{color:#fff;background:var(--green)}
+.phc-detect :focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.phc-detect :disabled{opacity:.65;cursor:wait}
+@container(max-width:550px){
+ .phc-nav{display:grid;grid-template-columns:repeat(3,1fr);gap:0 6px}
+ .phc-nav button{min-height:40px}
+ .phc-modes{width:100%}
+ .phc-modes button{flex:1;min-height:40px;padding-inline:4px}
+ .phc-detect .phc-actions button{width:100%}
+}

@@ -281,17 +281,96 @@
       packets.append(row)
     }
     const detail=el('div','','phc-meta')
-    detail.append(el('span','NTP · UDP 123　'+(r.NTP?'Stratum '+r.Stratum+' · LI '+r.Leap:'无有效回包')),el('span','ST · UDP 9999　'+(r.ST?'位置已响应':'无有效回包')))
-    if(r.Position)detail.append(el('span','经度 '+r.Position.Longitude.toFixed(7)+'°　纬度 '+r.Position.Latitude.toFixed(7)+'°　海拔 '+r.Position.AltitudeM.toFixed(2)+' m'))
+    const direct=r.Detection?.Direct
+    detail.append(el('span','NTP · '+(direct?r.Detection.NTPIP:r.IP)+':123　'+(r.NTP?'Stratum '+r.Stratum+' · LI '+r.Leap:r.At?'无有效回包':'等待采样')))
+    if(!direct)detail.append(el('span','ST · UDP 9999　'+(r.ST?'位置已响应':'无有效回包')))
+    if(!direct&&r.Position)detail.append(el('span','经度 '+r.Position.Longitude.toFixed(7)+'°　纬度 '+r.Position.Latitude.toFixed(7)+'°　海拔 '+r.Position.AltitudeM.toFixed(2)+' m'))
     if(l2&&r.PTPInterface)detail.append(el('span',r.PTPInterface+' · 源时钟 '+r.PTPClockID))
     if(s.At)detail.append(el('span',(l2?'以太网':'组播 224.0.1.129')+'　源端口标识 '+s.Source))
-    const note=el('small','显示各类报文的最近接收时间。NTP 和位置按原采集周期更新。')
-    if(p.State==='监听中断')note.textContent='请检查 clock-ptp 容器和 Hub 网卡。历史报文仅供参考。'
+    const note=el('small',direct?'直连模式仅监听 PTP 报文，NTP 由指定服务器提供。':'显示各类报文的最近接收时间。NTP 和位置按原采集周期更新。')
+    if(p.State==='监听中断')note.textContent=direct?'请检查直连网卡名和 clock-ptp 的 NET_RAW 权限。':'请检查 clock-ptp 容器和 Hub 网卡。历史报文仅供参考。'
     if(p.State==='未检测到'||p.State==='未收到报文')note.textContent=l2?'请检查物理网卡、源时钟 ID、域号和二层组播转发。':'请检查设备地址、PTP 域号和交换机组播转发。'
     if(p.ObservationNote)note.textContent=p.ObservationNote
     body.replaceChildren(fields,packets,detail,note)
   }
   let generation=0
+  function detection(r,body,apply){
+    const form=el('form','','phc-detect'), modes=el('div','','phc-modes')
+    modes.setAttribute('role','group')
+    modes.setAttribute('aria-label','检测方式')
+    const lan=el('button','局域网'), direct=el('button','PTP 直连')
+    lan.type=direct.type='button'
+    modes.append(lan,direct)
+    const note=el('p'),fields=el('div','','phc-inputs'),inputs={}
+    const previous=r.Detection||{}
+    let selected=!!previous.Direct
+    const source=r.PTP?.Sync?.Source?.split(':')[0]
+    for(const [name,title,value,example] of [
+      ['NTPIP','NTP 服务器地址',previous.NTPIP||r.HubIP,'内网 IPv4 地址'],
+      ['PTPInterface','PTP 物理网卡',previous.PTPInterface||r.PTPInterface,'例如 eno2'],
+      ['PTPClockID','源时钟 ID',previous.PTPClockID||r.PTPClockID||source,'16 位十六进制数']
+    ]){
+      const label=el('label',title),input=el('input')
+      input.name=name
+      input.autocomplete='off'
+      input.spellcheck=false
+      input.required=true
+      input.value=value||''
+      input.placeholder=example
+      inputs[name]=input
+      label.append(input)
+      fields.append(label)
+    }
+    const actions=el('div','','phc-actions'), message=el('span','','phc-message'),save=el('button','保存检测设置','primary')
+    message.setAttribute('role','status')
+    actions.append(message,save)
+    form.append(modes,note,fields,actions)
+    body.append(form)
+    function change(value){
+      selected=value
+      lan.setAttribute('aria-pressed',String(!value))
+      direct.setAttribute('aria-pressed',String(value))
+      fields.hidden=!value
+      for(const field of Object.values(inputs))field.disabled=!value
+      note.textContent=value?'在指定网卡监听二层 PTP（域 '+r.Domain+'），向下方服务器查询 NTP。直连时不查询位置。':
+        '向 '+r.IP+' 查询 NTP 和位置，PTP 沿用原设备配置。直连参数会保留。'
+      message.textContent=''
+    }
+    change(selected)
+    lan.onclick=()=>change(false)
+    direct.onclick=()=>change(true)
+    form.oninput=()=>{message.textContent=''}
+    form.onsubmit=async e=>{
+      e.preventDefault()
+      if(save.disabled)return
+      const token=sessionStorage.getItem('pulse')
+      if(!token){reset();return}
+      const values={Direct:selected}
+      if(selected)for(const [name,input] of Object.entries(inputs))values[name]=input.value.trim()
+      const controls=[...form.elements].filter(x=>!x.disabled)
+      controls.forEach(x=>x.disabled=true)
+      message.textContent='正在保存…'
+      try{
+        const res=await fetch('/plugins/clock/api/detection/'+r.IP+'/'+r.Domain,{
+          method:'PUT',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+          body:JSON.stringify(values),signal:AbortSignal.timeout(10000)
+        })
+        if(res.status===401||sessionStorage.getItem('pulse')!==token){reset();return}
+        if(!res.ok){
+          message.textContent=res.status===400?(await res.text()).trim():res.status===404?'设备已变更，请刷新页面':'未能保存，请检查插件状态目录权限'
+          return
+        }
+        const saved=await res.json()
+        generation++
+        if(saved.Direct)for(const [k,input] of Object.entries(inputs))input.value=saved[k]
+        apply(saved)
+        message.textContent=saved.Direct?'已保存直连设置':'已恢复局域网检测'
+        last=0
+        update()
+      }catch{message.textContent='未确认保存结果，请刷新后核对'}
+      finally{controls.forEach(x=>x.disabled=false)}
+    }
+  }
   function edit(device,body,apply){
     const form=el('form','','phc-edit'), fields=el('div','','phc-inputs')
     const message=el('span','','phc-message')
@@ -529,11 +608,11 @@
       chart('双步匹配率',[{name:'已配对',color:'#087d67',values:points.map(p=>p.PTP?.Expected?p.PTP.Paired*100/p.PTP.Expected:null),
         extra:p=>p.PTP?.Expected?'（'+p.PTP.Paired+'/'+p.PTP.Expected+'）':''}],
         '%','这段时间没有可统计的双步 Sync。',{percent:true})
-      content.append(el('small','每分钟记录一次，状态取该分钟最严重的一次。空白表示无样本。NTP 偏差为设备时间减去 Hub 时间的估算值，双步匹配率不代表校时精度。'))
+      content.append(el('small','每分钟记录一次，状态取该分钟最严重的一次。空白表示无样本。NTP 偏差为检测目标时间减去 Hub 时间的估算值，双步匹配率不代表校时精度。'))
       function selectMinute(index){
         const i=Math.max(0,Math.min(n-1,index))
         position=start+i
-        selected.textContent=[minuteTime(position),names[states[i]],points[i].Alert,points[i].PTP?.Mode].filter(Boolean).join(' · ')
+        selected.textContent=[minuteTime(position),names[states[i]],points[i].Alert,points[i].PTP?.Mode,points[i].NTPIP&&'NTP '+points[i].NTPIP].filter(Boolean).join(' · ')
         const description=[selected.textContent,...updates.map(update=>update(i))].join('，')
         for(const {area,cursor} of cursors){
           cursor.style.left=x(i)/10+'%'
@@ -559,7 +638,7 @@
     for(let i=0;i<24;i++)bar.append(el('i'))
     row.append(title,state,ntp,ptp,pos,bar,time)
     const nav=el('div','','phc-nav'),body=el('div','','phc-body')
-    const tabs=['实时报文','历史趋势','NTP 配置','PTP 配置','设备资料'].map((name,i)=>{
+    const tabs=['实时报文','历史趋势','NTP 配置','PTP 配置','设备资料','检测设置'].map((name,i)=>{
       const btn=el('button',name)
       btn.type='button'
       btn.onclick=()=>{if(i!==active)select(i)}
@@ -576,7 +655,8 @@
       if(i===0)live(r,body)
       else if(i===1)refreshHistory=historyView(r,body,end)
       else if(i===4)edit(r,body,p=>{Object.assign(r,p);paintTitle()})
-      else guides(r,i-1,body)
+      else if(i===5)detection(r,body,saved=>{r.Detection=saved})
+      else guides(i===2&&r.Detection?.Direct?{...r,IP:r.Detection.NTPIP}:r,i-1,body)
     }
     info.append(row,nav,body)
     info.ontoggle=()=>{if(info.open){select(active,anchor);update()}else if(active===1){anchor=null}}
@@ -595,11 +675,12 @@
     return {info,stream:()=>info.open&&active===0,paint(next){
       r=next
       paintTitle()
-      state.className='badge '+(!r.At||r.State==='检测中'?'pending':r.State==='正常'?'ok':r.State==='未响应'?'down':'warn')
+      state.className='badge '+(!r.At||r.State==='检测中'?'pending':r.State==='正常'?'ok':r.State==='未响应'||(r.Detection?.Direct&&!r.NTP&&r.PTP.State!=='正常')?'down':'warn')
       state.textContent=r.State
       ntp.textContent=r.NTP?'Stratum '+r.Stratum+' · LI '+r.Leap:'NTP —'
       ptp.textContent=r.PTP.State==='正常'?(r.PTPTransport||'L4')+' · 域 '+r.Domain+' · '+(r.PTP.Sync.TwoStep?'双步':'单步'):r.PTP.State
-      pos.textContent=r.ST?'已响应':'无数据'
+      pos.textContent=r.Detection?.Direct?'直连 · '+r.PTPInterface:r.ST?'已响应':'无数据'
+      if(r.Detection?.Direct)ntp.append(el('small',r.Detection.NTPIP))
       time.textContent=r.At?fmt(r.At*1000):'等待采样'
       const texts=r.Hours.map((v,i)=>{
         const cell=bar.children[i]
@@ -632,6 +713,8 @@
       if(sessionStorage.getItem('pulse')!==key){reset();return}
       error.hidden=true
       count.textContent=' '+rows.length
+      const directs=rows.filter(r=>r.Detection?.Direct).length
+      head.children[4].textContent=directs===0?'位置接口':directs===rows.length?'直连网卡':'位置 / 直连'
       for(const [id,d] of devices)if(!rows.some(r=>r.IP+'@'+r.Domain===id)){d.info.remove();devices.delete(id)}
       for(const r of rows){
         const id=r.IP+'@'+r.Domain
@@ -639,7 +722,7 @@
         devices.get(id).paint(r)
       }
     }catch{error.textContent='暂时无法获取授时状态，已暂停更新。请检查连接或刷新。';error.hidden=false}
-    finally{pending=false}
+    finally{pending=false;if(version!==generation&&panel.isConnected)update()}
   }
   const watcher=new MutationObserver(update)
   for(const node of [main,overview])watcher.observe(node,{attributes:true,attributeFilter:['hidden']})

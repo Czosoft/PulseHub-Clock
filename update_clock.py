@@ -117,8 +117,13 @@ def upgrade(archive):
         raise ValueError("当前部署不是已接入 Hub 的独立 Clock 服务")
     files = payload(archive)
     cfg = json.loads(CONFIG.read_bytes())
-    need_raw = any((d.get("PTPTransport") or "AUTO").upper() != "L4"
-                   and d.get("MonitorPTP") is not False for d in cfg["Devices"])
+    settings = CLOCK / "state/detection.json"
+    detection = json.loads(settings.read_bytes())["Devices"] if settings.is_file() else {}
+    need_raw = any(
+        detection.get(f"{d['IP']}/{d.get('Domain', 0)}", {}).get("Direct") or
+        ((d.get("PTPTransport") or "AUTO").upper() != "L4" and d.get("MonitorPTP") is not False)
+        for d in cfg["Devices"]
+    )
     caps = svc["clock-ptp"].get("cap_add", [])
     if need_raw and not {"NET_RAW", "CAP_NET_RAW", "ALL"}.intersection(caps):
         files[OVERRIDE] = enable_raw(OVERRIDE.read_bytes())

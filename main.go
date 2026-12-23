@@ -29,6 +29,9 @@ type Device struct {
 	PTPTransport, PTPInterface, PTPClockID string
 }
 type Row struct {
+	Detection detection
+	HubIP     string
+	changed   int64
 	Device
 	Observation
 	At    int64
@@ -38,6 +41,11 @@ type Row struct {
 	Now   int64
 }
 type monitor struct {
+	detectionMu        sync.Mutex
+	base               []Device
+	detectionPath      string
+	settings           detectionConfig
+	wake               []chan struct{}
 	mu                 sync.RWMutex
 	rows               []Row
 	trackers, ethernet []tracker
@@ -46,34 +54,52 @@ type monitor struct {
 	profiles           profileStore
 }
 
-func (m *monitor) poll(i int, ip netip.Addr, positions bool) {
+func probeState(o Observation, direct bool) string {
+	switch {
+	case !o.ST && !o.NTP && !direct:
+		return "未响应"
+	case !o.NTP:
+		return "NTP 无响应"
+	case o.Stratum == 0:
+		return "拒绝授时"
+	case o.Stratum >= 16 || o.Leap == 3:
+		return "未同步"
+	case !direct && !o.ST:
+		return "位置查询失败"
+	default:
+		return "正常"
+	}
+}
+
+func (m *monitor) poll(i int, positions bool) {
 	for {
-		o, _, _ := Read(ip)
-		if !positions {
-			o.Position = nil
-		}
-		state := "正常"
-		switch {
-		case !o.ST && !o.NTP:
-			state = "未响应"
-		case o.NTP && o.Stratum == 0:
-			state = "拒绝授时"
-		case !o.NTP:
-			state = "NTP 无响应"
-		case o.Stratum >= 16 || o.Leap == 3:
-			state = "未同步"
-		case !o.ST:
-			state = "位置查询失败"
+		m.mu.RLock()
+		r, wake := m.rows[i], m.wake[i]
+		m.mu.RUnlock()
+		var o Observation
+		if r.Detection.Direct {
+			_ = ntp(netip.MustParseAddr(r.Detection.NTPIP), &o)
+		} else {
+			o, _, _ = Read(netip.MustParseAddr(r.IP))
+			if !positions {
+				o.Position = nil
+			}
 		}
 		m.mu.Lock()
-		m.rows[i].Observation = o
-		m.rows[i].At = time.Now().Unix()
-		m.rows[i].State = state
+		if wake == m.wake[i] {
+			m.rows[i].Observation = o
+			m.rows[i].At = time.Now().Unix()
+			m.rows[i].State = probeState(o, r.Detection.Direct)
+		}
 		m.mu.Unlock()
 		if o.NTP && o.Stratum == 0 {
-			return
+			<-wake // Respect denial until the target configuration changes.
+			continue
 		}
-		time.Sleep(64 * time.Second)
+		select {
+		case <-wake:
+		case <-time.After(64 * time.Second):
+		}
 	}
 }
 
@@ -126,6 +152,9 @@ func (m *monitor) configure(f io.Reader, checkOnly bool) error {
 	if checkOnly {
 		return nil
 	}
+	if err := m.initDetection(detectionFile); err != nil {
+		return err
+	}
 	m.started = time.Now().UnixMilli()
 	m.trackers = make([]tracker, len(m.rows))
 	m.ethernet = make([]tracker, len(m.rows))
@@ -133,8 +162,8 @@ func (m *monitor) configure(f io.Reader, checkOnly bool) error {
 	if err := m.loadProfiles("/state/profiles.json"); err != nil {
 		log.Printf("device profiles unavailable: %v", err)
 	}
-	for i, d := range cfg.Devices {
-		go m.poll(i, netip.MustParseAddr(d.IP), cfg.ShowPosition)
+	for i := range cfg.Devices {
+		go m.poll(i, cfg.ShowPosition)
 	}
 	return nil
 }
@@ -162,6 +191,7 @@ func plugin(m *monitor, upstream *url.URL, transport http.RoundTripper) http.Han
 			next(w, r)
 		}
 	}
+	mux.HandleFunc("PUT /api/detection/{ip}/{domain}", authorized(m.editDetection))
 	mux.HandleFunc("PUT /api/devices/{ip}/{domain}", authorized(m.editProfile))
 	mux.HandleFunc("DELETE /api/devices/{ip}/{domain}", authorized(m.editProfile))
 	mux.HandleFunc("GET /api/history/{ip}/{domain}", authorized(m.history))
@@ -219,6 +249,9 @@ func main() {
 		log.Fatal(err)
 	}
 	if checkOnly {
+		if err := m.initDetection(detectionFile); err != nil {
+			log.Fatal(err)
+		}
 		if err := m.loadProfiles("/state/profiles.json"); err != nil {
 			log.Fatal(err)
 		}

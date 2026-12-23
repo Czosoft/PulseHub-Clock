@@ -66,13 +66,15 @@ func (m *monitor) loadProfiles(path string) error {
 	return nil
 }
 
-func saveProfiles(path string, edits map[string]profile) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".profiles-*")
+func saveState(path string, edits any, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".clock-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	err = json.NewEncoder(tmp).Encode(edits)
+	if err = tmp.Chmod(mode); err == nil {
+		err = json.NewEncoder(tmp).Encode(edits)
+	}
 	if err == nil {
 		err = tmp.Sync()
 	}
@@ -116,7 +118,7 @@ func (m *monitor) editProfile(w http.ResponseWriter, r *http.Request) {
 	} else {
 		next[id] = p
 	}
-	if err := saveProfiles(s.path, next); err != nil {
+	if err := saveState(s.path, next, 0600); err != nil {
 		http.Error(w, "profile write failed", 500)
 		return
 	}

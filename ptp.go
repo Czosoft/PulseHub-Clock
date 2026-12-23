@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"log"
@@ -41,46 +42,78 @@ func listenPTP() error {
 			}
 		}
 	}
+	base := make([]Device, len(m.rows))
+	for i, r := range m.rows {
+		base[i] = r.Device
+	}
+	var stop context.CancelFunc
+	var active uint64
+	var workers sync.WaitGroup
+	for {
+		cfg, err := readDetection(detectionFile)
+		if err == nil && (stop == nil || cfg.Revision != active) {
+			var devices []Device
+			devices, err = cfg.apply(base)
+			if err == nil {
+				if stop != nil {
+					stop()
+					workers.Wait()
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				stop, active = cancel, cfg.Revision
+				// A frame from the previous listener must not populate the new device state.
+				startListeners(ctx, &workers, devices, func(b []byte) {
+					send(append(binary.BigEndian.AppendUint64(nil, cfg.Revision), b...))
+				})
+			}
+		}
+		if err != nil {
+			log.Printf("PTP detection settings: %v", err)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func startListeners(ctx context.Context, workers *sync.WaitGroup, devices []Device, send func([]byte)) {
 	allowed := map[string]uint8{}
 	groups := map[string][]Device{}
-	for _, r := range m.rows {
-		if r.MonitorPTP != nil && !*r.MonitorPTP {
+	for _, d := range devices {
+		if d.MonitorPTP != nil && !*d.MonitorPTP {
 			continue
 		}
-		if r.PTPTransport == "L2" {
-			groups[r.PTPInterface] = append(groups[r.PTPInterface], r.Device)
+		if d.PTPTransport == "L2" {
+			groups[d.PTPInterface] = append(groups[d.PTPInterface], d)
 		} else {
-			allowed[r.IP] = r.Domain
-			if r.PTPTransport == "AUTO" {
-				groups[""] = append(groups[""], r.Device)
+			allowed[d.IP] = d.Domain
+			if d.PTPTransport == "AUTO" {
+				groups[""] = append(groups[""], d)
 			}
 		}
 	}
-	if len(allowed) == 0 && len(groups) == 0 {
-		log.Print("PTP disabled")
-		for {
-			time.Sleep(time.Hour)
-		}
+	launch := func(label string, listen func() error) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for ctx.Err() == nil {
+				err := listen()
+				if ctx.Err() != nil {
+					return
+				}
+				log.Printf("%s: %v; retrying in 5s", label, err)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(5 * time.Second):
+				}
+			}
+		}()
 	}
 	if len(allowed) > 0 {
-		go func() {
-			for {
-				err := listenUDP(allowed, send)
-				log.Printf("PTP UDP: %v; retrying in 5s", err)
-				time.Sleep(5 * time.Second)
-			}
-		}()
+		launch("PTP UDP", func() error { return listenUDP(ctx, allowed, send) })
 	}
-	for name, devices := range groups {
-		go func() {
-			for {
-				err := listenEthernet(name, devices, send)
-				log.Printf("L2 %s: %v; retrying in 5s", name, err)
-				time.Sleep(5 * time.Second)
-			}
-		}()
+	for name, list := range groups {
+		launch("L2 "+name, func() error { return listenEthernet(ctx, name, list, send) })
 	}
-	select {}
 }
 
 func hubInterface() (*net.Interface, error) {
@@ -104,11 +137,13 @@ func hubInterface() (*net.Interface, error) {
 	return iface, nil
 }
 
-func listenUDP(allowed map[string]uint8, send func([]byte)) error {
+func listenUDP(ctx context.Context, allowed map[string]uint8, send func([]byte)) error {
 	iface, err := hubInterface()
 	if err != nil {
 		return err
 	}
+	var readers sync.WaitGroup
+	defer readers.Wait()
 	errors := make(chan error, 2)
 	for _, port := range []int{319, 320} {
 		conn, e := net.ListenMulticastUDP("udp4", iface, &net.UDPAddr{IP: net.ParseIP(group), Port: port})
@@ -116,7 +151,9 @@ func listenUDP(allowed map[string]uint8, send func([]byte)) error {
 			return e
 		}
 		defer conn.Close()
+		readers.Add(1)
 		go func() {
+			defer readers.Done()
 			var buf [2048]byte
 			for {
 				n, addr, err := conn.ReadFromUDP(buf[6:])
@@ -142,6 +179,8 @@ func listenUDP(allowed map[string]uint8, send func([]byte)) error {
 	defer tick.Stop()
 	for {
 		select {
+		case <-ctx.Done():
+			return nil
 		case err := <-errors:
 			return err
 		case <-tick.C:
@@ -212,58 +251,63 @@ func (m *monitor) receivePTP() error {
 		return err
 	}
 	go func() {
-		var buf [2048]byte
+		var buf [2056]byte
 		for {
-			n, _, e := s.ReadFromUnix(buf[:])
-			if e != nil {
-				log.Print(e)
+			n, _, err := s.ReadFromUnix(buf[:])
+			if err != nil {
+				log.Print(err)
 				return
 			}
-			now := time.Now().UnixMilli()
-			if n == 1 && buf[0] == 1 {
-				m.mu.Lock()
-				m.heartbeat = now
-				m.mu.Unlock()
-				continue
-			}
-			if n == 5 && (buf[0] == 2 || buf[0] == 3) {
-				ip := net.IP(buf[1:5]).String()
-				m.mu.Lock()
-				for i, r := range m.rows {
-					if r.IP == ip && r.PTPTransport != "L4" {
-						if buf[0] == 2 {
-							m.ethernet[i].linkBeat = now
-						} else {
-							m.ethernet[i].unidentified = now
-						}
-					}
-				}
-				m.mu.Unlock()
-				continue
-			}
-			if n < 40 {
-				continue
-			}
-			p, ok := decodePTP(buf[6:n], int(binary.BigEndian.Uint16(buf[4:6])))
-			if !ok {
-				continue
-			}
-			ip := net.IP(buf[:4]).String()
-			m.mu.Lock()
-			for i, r := range m.rows {
-				if r.IP == ip && r.acceptsPTP(p) {
-					if p.Port == 0 {
-						m.ethernet[i].add(p, now)
-					} else {
-						m.trackers[i].add(p, now)
-					}
-					break
-				}
-			}
-			m.mu.Unlock()
+			m.acceptFrame(buf[:n])
 		}
 	}()
 	return nil
+}
+
+func (m *monitor) acceptFrame(frame []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(frame) < 9 || binary.BigEndian.Uint64(frame) != m.settings.Revision {
+		return
+	}
+	buf := frame[8:]
+	n := len(buf)
+	now := time.Now().UnixMilli()
+	if n == 1 && buf[0] == 1 {
+		m.heartbeat = now
+		return
+	}
+	if n == 5 && (buf[0] == 2 || buf[0] == 3) {
+		ip := net.IP(buf[1:5]).String()
+		for i, r := range m.rows {
+			if r.IP == ip && r.PTPTransport != "L4" {
+				if buf[0] == 2 {
+					m.ethernet[i].linkBeat = now
+				} else {
+					m.ethernet[i].unidentified = now
+				}
+			}
+		}
+		return
+	}
+	if n < 40 {
+		return
+	}
+	p, ok := decodePTP(buf[6:n], int(binary.BigEndian.Uint16(buf[4:6])))
+	if !ok {
+		return
+	}
+	ip := net.IP(buf[:4]).String()
+	for i, r := range m.rows {
+		if r.IP == ip && r.acceptsPTP(p) {
+			if p.Port == 0 {
+				m.ethernet[i].add(p, now)
+			} else {
+				m.trackers[i].add(p, now)
+			}
+			break
+		}
+	}
 }
 
 type packet struct {

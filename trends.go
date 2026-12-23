@@ -10,6 +10,7 @@ import (
 // Each point is the last observation of a minute. Minutes retains the worst
 // status independently, including for records written before trends existed.
 type trend struct {
+	NTPIP   string     `json:",omitempty"`
 	Stratum *uint8     `json:",omitempty"`
 	Timing  *timing    `json:",omitempty"`
 	PTP     *ptpSample `json:",omitempty"`
@@ -38,6 +39,10 @@ func (rec *record) observe(r Row, track *tracker, level int) {
 	if at := r.At / 60; r.At != 0 && at <= minute && at >= minute-1 && r.NTP {
 		sample := rec.Trends[at]
 		stratum := r.Stratum
+		sample.NTPIP = r.IP
+		if r.Detection.Direct {
+			sample.NTPIP = r.Detection.NTPIP
+		}
 		sample.Stratum = &stratum
 		sample.Timing = r.Timing
 		rec.Trends[at] = sample

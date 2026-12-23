@@ -45,8 +45,13 @@ Hub 的 .env、data/ 和 Notify 保留。若脚本提示覆盖配置有修改，
     sudo python3 PulseHub-Clock.zip update
 
 仅更新 clock、clock-ptp。保留 state、其他设备和其他服务。自动备份并校验修改。
+升级后沿用原检测方式。展开「授时设备」中的设备，进入「检测设置」。
+选择「PTP 直连」，填写内网 NTP 地址、宿主机物理网卡名和源时钟 ID，保存后打开「实时报文」核对。
+直连不查询位置。恢复原接线后选回「局域网」并保存，即可恢复原检测方式。
+原部署仅启用 L4 或关闭 PTP 时，若 clock-ptp 缺少 NET_RAW，请在保存直连后再运行一次上述更新命令。
 若已卸载后重装，在 install 后、up 前，从对应备份的 clock/ 取回 clock.json。
-按需取回 state/history.json 和 state/profiles.json 并保持属主 10001:10001，跳过 ptp.sock。
+按需取回 state 下的 history.json、profiles.json 和 detection.json，保持属主 10001:10001，跳过 ptp.sock。
+detection.json 权限为 0640，供 clock-ptp 通过共享组只读访问。
 
 四、共用或自定义 Compose 文件
 
